@@ -1,0 +1,203 @@
+export type AgendaPageType = 'week' | 'day' | 'month_eval' | 'quarter_eval';
+
+export type BuiltinSoundId = 'bell' | 'soft_beep' | 'alarm' | 'chime' | 'wake_up';
+export type SoundRepeatMaxSec = 30 | 60 | 300 | 0; // 0 = jusqu'à Arrêter
+
+export interface AgendaCustomSound {
+  id: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  duration_sec: number | null;
+  blob: Blob;
+  is_archived: number;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export interface AgendaSoundBackupItem {
+  id: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  duration_sec: number | null;
+  data_base64: string;
+  is_archived?: number | boolean;
+  archived_at?: string | null;
+  created_at?: string;
+}
+
+export interface AgendaSettings {
+  id: number;
+  default_year: number;
+  owner_name: string;
+  last_export_at?: string | null;
+  default_sound_id?: string;
+  sound_volume?: number; // 0..1
+  sound_repeat_max_sec?: SoundRepeatMaxSec;
+  updated_at: string;
+}
+
+export interface AgendaWeekData {
+  week_start: string;
+  days: Record<string, string>;
+  notes: string;
+}
+
+export interface AgendaDayTask {
+  text: string;
+  done: boolean;
+}
+
+export interface AgendaDayData {
+  date: string;
+  priorities: [string, string, string];
+  hours: Record<string, string>;
+  tasks: AgendaDayTask[];
+}
+
+export interface AgendaMonthEvalRow {
+  day: number;
+  done: boolean;
+  comment: string;
+}
+
+export interface AgendaMonthEvalData {
+  month_key: string;
+  rows: AgendaMonthEvalRow[];
+}
+
+export interface AgendaQuarterBlock {
+  evaluation: string;
+  objectives: string;
+}
+
+export interface AgendaQuarterEvalData {
+  year: string;
+  quarters: Record<'T1' | 'T2' | 'T3' | 'T4', AgendaQuarterBlock>;
+}
+
+export type AnyAgendaPageData =
+  | AgendaWeekData
+  | AgendaDayData
+  | AgendaMonthEvalData
+  | AgendaQuarterEvalData;
+
+export interface AgendaPageRecord<T = AnyAgendaPageData> {
+  id: string;
+  page_type: AgendaPageType;
+  page_key: string;
+  data: T;
+  version: number;
+  is_archived: number; // 0 ou 1 (compatible export PC)
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgendaPageVersion {
+  id?: number;
+  uid: string; // clé unique `${page_id}#v${version}` pour déduplication sans doublons
+  page_id: string;
+  version: number;
+  data: AnyAgendaPageData;
+  change_source: string;
+  created_at: string;
+}
+
+export interface AgendaReminder {
+  id?: number;
+  uid: string; // identifiant unique stable pour fusion JSON et .ics
+  title: string;
+  page_id: string | null;
+  slot_key: string | null;
+  remind_at: string | null; // YYYY-MM-DDTHH:MM
+  minutes_before: number;
+  recurrence: 'none' | 'daily' | 'weekly_sunday';
+  recurrence_time: string | null; // HH:MM
+  sound_id?: string | null; // null/undefined = son par défaut
+  is_completed: number;
+  last_triggered_at: string | null;
+  is_archived: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgendaWeeklyReviewAnalysis {
+  discipline_score: number;
+  summary: string;
+  strengths: string[];
+  weaknesses: string[];
+  concrete_tips: string[];
+  next_week_objectives: string[];
+}
+
+export interface AgendaWeeklyReview {
+  id?: number;
+  uid: string;
+  week_start: string;
+  discipline_score: number;
+  analysis: AgendaWeeklyReviewAnalysis;
+  provider: 'local' | 'gemini' | 'local_fallback';
+  is_archived: number;
+  created_at: string;
+}
+
+export interface AgendaBackupPayload {
+  exported_at: string;
+  app?: string;
+  settings?: Partial<AgendaSettings>;
+  pages: Array<{
+    id: string;
+    page_type: AgendaPageType;
+    page_key: string;
+    data: AnyAgendaPageData;
+    version: number;
+    is_archived?: number | boolean;
+    archived_at?: string | null;
+    created_at?: string;
+    updated_at?: string;
+  }>;
+  versions: Array<{
+    id?: number;
+    uid?: string;
+    page_id: string;
+    version: number;
+    data: AnyAgendaPageData;
+    change_source?: string;
+    created_at: string;
+  }>;
+  reminders: Array<Partial<AgendaReminder> & { title: string }>;
+  weekly_reviews?: Array<Partial<AgendaWeeklyReview> & { week_start: string; discipline_score: number }>;
+  sounds?: AgendaSoundBackupItem[];
+}
+
+export interface AgendaImportPreview {
+  source_exported_at: string | null;
+  pages_total: number;
+  pages_new: number;
+  pages_updated: number;
+  pages_skipped_older_or_same: number;
+  versions_new: number;
+  reminders_new: number;
+  reviews_new: number;
+  sounds_new: number;
+  sounds_bytes: number;
+  sounds_size_warning: boolean;
+  payload: AgendaBackupPayload;
+}
+
+export interface AgendaCalendarCell {
+  date: string;
+  day: number;
+  in_month: boolean;
+  is_weekend: boolean;
+  has_entries: boolean;
+}
+
+export interface AgendaCalendarMonth {
+  month: number;
+  name: string;
+  weeks: AgendaCalendarCell[][];
+}

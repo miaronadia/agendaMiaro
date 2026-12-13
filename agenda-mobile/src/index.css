@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: 'Nunito', ui-rounded, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
+      Roboto, sans-serif;
+    min-height: 100vh;
+    background: linear-gradient(160deg, #ffe7f0 0%, #fff3f8 46%, #fdf6f2 100%);
+    background-attachment: fixed;
+    color: #3d1828;
+  }
+
+  html.dark body {
+    background: linear-gradient(160deg, #160a11 0%, #22101b 52%, #130910 100%);
+    background-attachment: fixed;
+    color: #fdf2f7;
+  }
+}
+
+@layer components {
+  .agenda-card {
+    @apply rounded-[24px] bg-white/90 backdrop-blur-md border border-pink-100/80 shadow-[0_14px_34px_-12px_rgba(236,72,153,0.18),0_4px_14px_-4px_rgba(244,114,182,0.12)] dark:bg-[#24121D]/90 dark:border-pink-900/35 dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.6),0_2px_10px_-2px_rgba(219,39,119,0.16)];
+    animation: agendaCardIn 0.35s ease-out both;
+  }
+
+  .agenda-subcard {
+    @apply rounded-[20px] bg-[#FFF8FB]/95 border border-pink-100/80 shadow-[0_6px_18px_-8px_rgba(236,72,153,0.14)] dark:bg-[#2D1724]/90 dark:border-pink-900/30;
+  }
+
+  .agenda-pill-btn {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#FF639B] to-[#DB2777] px-5 py-2.5 text-xs font-extrabold text-white shadow-[0_10px_24px_-8px_rgba(219,39,119,0.55)] transition hover:brightness-105 active:scale-[0.98] disabled:opacity-50;
+  }
+
+  .agenda-soft-pill {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-white/90 px-4 py-2 text-xs font-bold text-[#6E2346] border border-pink-200/70 shadow-sm transition hover:bg-pink-50 active:scale-[0.98] dark:bg-[#2C1623] dark:text-pink-100 dark:border-pink-800/50 dark:hover:bg-pink-950/60;
+  }
+}
+
+@keyframes agendaCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes agendaBlobFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -10px, 0) scale(1.03);
+  }
+}
+
+.agenda-blob {
+  animation: agendaBlobFloat 10s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agenda-card,
+  .agenda-blob {
+    animation: none !important;
+    transition: none !important;
+  }
+}
