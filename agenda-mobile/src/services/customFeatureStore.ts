@@ -5,8 +5,13 @@ import type {
 } from '../types/agenda';
 import { getAgendaDB } from './db';
 
+let lastTimestampMs = 0;
+
 function nowIso(): string {
-  return new Date().toISOString();
+  const now = Date.now();
+  const safeMs = now <= lastTimestampMs ? lastTimestampMs + 1 : now;
+  lastTimestampMs = safeMs;
+  return new Date(safeMs).toISOString();
 }
 
 export const CUSTOM_FEATURE_STYLE_OPTIONS: ReadonlyArray<{
