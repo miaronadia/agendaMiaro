@@ -29,26 +29,44 @@ interface DayStoriesSectionProps {
 
 function BlobMediaPreview({ item }: { item: AgendaStoryItem }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const blobRef = useRef<Blob | null | undefined>(item.blob);
+  blobRef.current = item.blob;
 
   useEffect(() => {
-    if (!item.blob) {
+    setMediaError(null);
+    const rawBlob = blobRef.current;
+    if (!rawBlob) {
       setUrl(null);
       return;
     }
-    const objUrl = URL.createObjectURL(item.blob);
+    const playableBlob =
+      !rawBlob.type && item.mime_type
+        ? new Blob([rawBlob], { type: item.mime_type })
+        : rawBlob;
+    const objUrl = URL.createObjectURL(playableBlob);
     setUrl(objUrl);
     return () => {
       URL.revokeObjectURL(objUrl);
     };
-  }, [item.blob]);
+  }, [item.id, item.size_bytes, item.mime_type]);
 
   if (!url) return null;
+
+  if (mediaError) {
+    return (
+      <div className="rounded-2xl border border-rose-200 bg-rose-50/90 px-3 py-2 text-xs font-semibold text-rose-800 dark:border-rose-800/60 dark:bg-rose-950/50 dark:text-rose-200 break-words">
+        {mediaError}
+      </div>
+    );
+  }
 
   if (item.kind === 'image') {
     return (
       <img
         src={url}
         alt={item.caption || item.file_name || 'Image story'}
+        onError={() => setMediaError("Impossible d'afficher cette image.")}
         className="max-h-96 w-full rounded-2xl object-contain bg-pink-50/70 dark:bg-[#160A11]"
       />
     );
@@ -59,6 +77,10 @@ function BlobMediaPreview({ item }: { item: AgendaStoryItem }) {
         src={url}
         controls
         playsInline
+        preload="metadata"
+        onError={() =>
+          setMediaError("Format vidéo non pris en charge par ce navigateur.")
+        }
         className="max-h-96 w-full rounded-2xl bg-black"
       />
     );
@@ -68,6 +90,9 @@ function BlobMediaPreview({ item }: { item: AgendaStoryItem }) {
       src={url}
       controls
       preload="metadata"
+      onError={() =>
+        setMediaError("Format audio non pris en charge par ce navigateur.")
+      }
       className="w-full max-w-full"
     />
   );
@@ -103,24 +128,50 @@ export function DayStoriesSection({
   const [editCaptionDraft, setEditCaptionDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const onErrorRef = useRef(onError);
+  const onStatusRef = useRef(onStatus);
+  const onChangedRef = useRef(onChanged);
+  useEffect(() => {
+    onErrorRef.current = onError;
+    onStatusRef.current = onStatus;
+    onChangedRef.current = onChanged;
+  });
+
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadStories = useCallback(async () => {
-    setLoading(true);
+  const loadStories = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const list = await listStoriesByDate(dateIso);
-      setItems(list);
+      setItems((prev) => {
+        const prevById = new Map(prev.map((p) => [p.id, p]));
+        return list.map((nextItem) => {
+          const old = prevById.get(nextItem.id);
+          // Conserver la même référence Blob si la taille et le MIME n'ont pas changé
+          // afin de ne pas interrompre la lecture audio/vidéo en cours
+          if (
+            old &&
+            old.blob &&
+            nextItem.blob &&
+            old.size_bytes === nextItem.size_bytes &&
+            old.mime_type === nextItem.mime_type
+          ) {
+            return { ...nextItem, blob: old.blob };
+          }
+          return nextItem;
+        });
+      });
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Erreur chargement stories.');
+      onErrorRef.current?.(err instanceof Error ? err.message : 'Erreur chargement stories.');
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
-  }, [dateIso, onError]);
+  }, [dateIso]);
 
   useEffect(() => {
-    void loadStories();
+    void loadStories(true);
     setEditingId(null);
     setConfirmDeleteId(null);
   }, [loadStories]);
@@ -132,11 +183,11 @@ export function DayStoriesSection({
     try {
       await addStoryItem({ date: dateIso, kind: 'text', text: clean });
       setNewText('');
-      await loadStories();
-      onChanged?.();
-      onStatus?.('Story texte ajoutée et enregistrée hors ligne.');
+      await loadStories(false);
+      onChangedRef.current?.();
+      onStatusRef.current?.('Story texte ajoutée et enregistrée hors ligne.');
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Impossible d’ajouter cette story.');
+      onErrorRef.current?.(err instanceof Error ? err.message : 'Impossible d’ajouter cette story.');
     } finally {
       setSaving(false);
     }
@@ -157,11 +208,11 @@ export function DayStoriesSection({
         mime_type: file.type,
         caption: file.name.replace(/\.[^.]+$/, ''),
       });
-      await loadStories();
-      onChanged?.();
-      onStatus?.(`${kindLabel(kind)} ajouté(e) à la story du jour.`);
+      await loadStories(false);
+      onChangedRef.current?.();
+      onStatusRef.current?.(`${kindLabel(kind)} ajouté(e) à la story du jour.`);
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Erreur ajout média.');
+      onErrorRef.current?.(err instanceof Error ? err.message : 'Erreur ajout média.');
     } finally {
       setSaving(false);
     }
@@ -179,11 +230,11 @@ export function DayStoriesSection({
         duration_sec: durationSec,
         caption: `Message vocal (${stamp})`,
       });
-      await loadStories();
-      onChanged?.();
-      onStatus?.('Message vocal enregistré dans la story.');
+      await loadStories(false);
+      onChangedRef.current?.();
+      onStatusRef.current?.('Message vocal enregistré dans la story.');
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Erreur sauvegarde vocal.');
+      onErrorRef.current?.(err instanceof Error ? err.message : 'Erreur sauvegarde vocal.');
     } finally {
       setSaving(false);
     }
@@ -197,11 +248,11 @@ export function DayStoriesSection({
         await updateStoryItem(item.id, { caption: editCaptionDraft, text: editDraft });
       }
       setEditingId(null);
-      await loadStories();
-      onChanged?.();
-      onStatus?.('Story mise à jour.');
+      await loadStories(false);
+      onChangedRef.current?.();
+      onStatusRef.current?.('Story mise à jour.');
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Erreur modification story.');
+      onErrorRef.current?.(err instanceof Error ? err.message : 'Erreur modification story.');
     }
   };
 
@@ -209,11 +260,11 @@ export function DayStoriesSection({
     try {
       await deleteStoryItem(id);
       setConfirmDeleteId(null);
-      await loadStories();
-      onChanged?.();
-      onStatus?.('Story supprimée.');
+      await loadStories(false);
+      onChangedRef.current?.();
+      onStatusRef.current?.('Story supprimée.');
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Erreur suppression story.');
+      onErrorRef.current?.(err instanceof Error ? err.message : 'Erreur suppression story.');
     }
   };
 

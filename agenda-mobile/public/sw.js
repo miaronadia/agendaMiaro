@@ -1,6 +1,6 @@
 /* Service Worker PWA hors ligne — Agenda MIARO */
 const CACHE_PREFIX = 'agenda-miaro-pwa-';
-const CACHE_NAME = 'agenda-miaro-pwa-v4';
+const CACHE_NAME = 'agenda-miaro-pwa-v5';
 const BASE_PATH = '/agendaMiaro/';
 const CORE_ASSETS = [
   BASE_PATH,
@@ -42,6 +42,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
+  // Ne jamais intercepter blob:, data:, ou les URL externes (indispensable pour la lecture audio/vidéo locale)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (url.origin !== self.location.origin) return;
 
   // Toujours vérifier la dernière version du service worker

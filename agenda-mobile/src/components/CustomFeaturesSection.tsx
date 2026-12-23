@@ -58,33 +58,67 @@ function StyleIcon({ style }: { style: CustomFeatureStyle }) {
 
 function EntryBlobPreview({ entry }: { entry: AgendaCustomFeatureEntry }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const blobRef = useRef<Blob | null | undefined>(entry.blob);
+  blobRef.current = entry.blob;
 
   useEffect(() => {
-    if (!entry.blob) {
+    setMediaError(null);
+    const rawBlob = blobRef.current;
+    if (!rawBlob) {
       setUrl(null);
       return;
     }
-    const objUrl = URL.createObjectURL(entry.blob);
+    const playableBlob =
+      !rawBlob.type && entry.mime_type
+        ? new Blob([rawBlob], { type: entry.mime_type })
+        : rawBlob;
+    const objUrl = URL.createObjectURL(playableBlob);
     setUrl(objUrl);
     return () => {
       URL.revokeObjectURL(objUrl);
     };
-  }, [entry.blob]);
+  }, [entry.id, entry.size_bytes, entry.mime_type]);
 
   if (!url) return null;
+  if (mediaError) {
+    return (
+      <div className="rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-2 text-[11px] font-semibold text-rose-800 dark:border-rose-800/60 dark:bg-rose-950/50 dark:text-rose-200 break-words">
+        {mediaError}
+      </div>
+    );
+  }
   if (entry.media_kind === 'image') {
     return (
       <img
         src={url}
         alt={entry.text || entry.file_name || 'Média'}
+        onError={() => setMediaError("Impossible d'afficher cette image.")}
         className="max-h-72 w-full rounded-xl object-contain bg-pink-50/60 dark:bg-[#160A11]"
       />
     );
   }
   if (entry.media_kind === 'video') {
-    return <video src={url} controls playsInline className="max-h-72 w-full rounded-xl bg-black" />;
+    return (
+      <video
+        src={url}
+        controls
+        playsInline
+        preload="metadata"
+        onError={() => setMediaError("Format vidéo non pris en charge par ce navigateur.")}
+        className="max-h-72 w-full rounded-xl bg-black"
+      />
+    );
   }
-  return <audio src={url} controls preload="metadata" className="w-full max-w-full" />;
+  return (
+    <audio
+      src={url}
+      controls
+      preload="metadata"
+      onError={() => setMediaError("Format audio non pris en charge par ce navigateur.")}
+      className="w-full max-w-full"
+    />
+  );
 }
 
 function CustomFeatureCard({
