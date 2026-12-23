@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
+  FileText,
   Film,
   Image as ImageIcon,
   MessageSquareText,
@@ -10,6 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DOCUMENT_ACCEPT_ATTR,
+  isSupportedDocumentFile,
+  resolveDocumentMimeType,
+} from '../services/documentService';
+import {
   addStoryItem,
   deleteStoryItem,
   listStoriesByDate,
@@ -18,6 +24,7 @@ import {
 import { formatBytesFr } from '../services/soundService';
 import type { AgendaStoryItem, StoryMediaKind } from '../types/agenda';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
+import { DocumentBlobPreview } from './DocumentBlobPreview';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 
 interface DayStoriesSectionProps {
@@ -61,6 +68,17 @@ function BlobMediaPreview({ item }: { item: AgendaStoryItem }) {
     );
   }
 
+  if (item.kind === 'document') {
+    return (
+      <DocumentBlobPreview
+        id={item.id}
+        blob={item.blob}
+        fileName={item.file_name}
+        mimeType={item.mime_type}
+        sizeBytes={item.size_bytes}
+      />
+    );
+  }
   if (item.kind === 'image') {
     return (
       <img
@@ -110,6 +128,8 @@ function kindLabel(kind: StoryMediaKind): string {
       return 'Chanson / Audio';
     case 'voice':
       return 'Message vocal';
+    case 'document':
+      return 'Document';
   }
 }
 
@@ -140,6 +160,7 @@ export function DayStoriesSection({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStories = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
@@ -194,18 +215,26 @@ export function DayStoriesSection({
   };
 
   const handleUploadMedia = async (
-    kind: 'image' | 'video' | 'audio',
+    kind: 'image' | 'video' | 'audio' | 'document',
     file: File | undefined,
   ) => {
     if (!file) return;
+    if (kind === 'document' && !isSupportedDocumentFile(file)) {
+      onErrorRef.current?.(
+        'Format non pris en charge. Utilise un fichier PDF, DOC, DOCX, PPT, PPTX, CSV, XLS ou XLSX.',
+      );
+      return;
+    }
     setSaving(true);
     try {
+      const mimeType =
+        kind === 'document' ? resolveDocumentMimeType(file.name, file.type) : file.type;
       await addStoryItem({
         date: dateIso,
         kind,
         blob: file,
         file_name: file.name,
-        mime_type: file.type,
+        mime_type: mimeType,
         caption: file.name.replace(/\.[^.]+$/, ''),
       });
       await loadStories(false);
@@ -275,7 +304,7 @@ export function DayStoriesSection({
           Story du jour ({items.length})
         </p>
         <span className="text-[11px] font-semibold text-[#8B6B79] dark:text-pink-200/70">
-          Texte, images, vidéos, chansons &amp; vocaux
+          Texte, images, vidéos, audio, vocaux &amp; documents
         </span>
       </div>
 
@@ -311,6 +340,17 @@ export function DayStoriesSection({
           const f = e.target.files?.[0];
           e.target.value = '';
           void handleUploadMedia('audio', f);
+        }}
+      />
+      <input
+        ref={docInputRef}
+        type="file"
+        accept={DOCUMENT_ACCEPT_ATTR}
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          void handleUploadMedia('document', f);
         }}
       />
 
@@ -359,6 +399,16 @@ export function DayStoriesSection({
           >
             <Music className="h-3.5 w-3.5 text-amber-600" />
             Chanson / Audio
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => docInputRef.current?.click()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-pink-200 bg-white px-3 py-1.5 text-xs font-bold text-[#6E2346] hover:bg-pink-50 dark:border-pink-800 dark:bg-[#24111C] dark:text-pink-100"
+            title="Ajouter un PDF, DOC, DOCX, PPTX, CSV ou XLSX"
+          >
+            <FileText className="h-3.5 w-3.5 text-sky-600" />
+            Document
           </button>
           <VoiceRecorderButton onRecorded={handleVoiceRecorded} compact label="Vocal micro" />
         </div>

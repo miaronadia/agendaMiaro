@@ -24,6 +24,11 @@ export const CUSTOM_FEATURE_STYLE_OPTIONS: ReadonlyArray<{
   { id: 'reminder', label: 'Rappel', description: 'Créer des rappels liés à cette fonctionnalité' },
   { id: 'gallery', label: 'Galerie', description: 'Conserver des photos et vidéos localement' },
   { id: 'audio', label: 'Audio', description: 'Importer des chansons ou enregistrer un vocal' },
+  {
+    id: 'document',
+    label: 'Documents',
+    description: 'Classer des fichiers PDF, DOC, PPTX, CSV et XLSX',
+  },
 ];
 
 export async function listCustomFeatures(): Promise<AgendaCustomFeature[]> {
@@ -131,7 +136,7 @@ export async function addFeatureEntry(input: {
   done?: boolean;
   remind_at?: string | null;
   linked_reminder_uid?: string | null;
-  media_kind?: 'image' | 'video' | 'audio' | 'voice' | null;
+  media_kind?: 'image' | 'video' | 'audio' | 'voice' | 'document' | null;
   file_name?: string;
   mime_type?: string;
   duration_sec?: number | null;

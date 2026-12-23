@@ -28,6 +28,11 @@ import {
 } from '../services/customFeatureStore';
 import { resetAgendaDBCache } from '../services/db';
 import {
+  getDocumentBadgeMeta,
+  isSupportedDocumentFile,
+  resolveDocumentMimeType,
+} from '../services/documentService';
+import {
   getMalagasyCycleDay,
   getMalagasyDayInfo,
   MALAGASY_28_DAY_CYCLE,
@@ -278,6 +283,50 @@ describe('Améliorations Mon quotidien', () => {
       await restoreCustomFeature(fNote.id);
       const restored = (await listCustomFeatures()).find((f) => f.id === fNote.id);
       expect(restored?.name).toBe('Lectures 2026');
+    });
+
+    it('accepte et stocke les documents PDF, DOC, DOCX, PPTX, CSV et XLSX', async () => {
+      for (const name of ['cours.pdf', 'rapport.doc', 'memoire.docx', 'slides.pptx', 'data.csv', 'budget.xlsx']) {
+        expect(isSupportedDocumentFile({ name })).toBe(true);
+      }
+      expect(isSupportedDocumentFile({ name: 'script.exe', type: 'application/x-msdownload' })).toBe(false);
+      expect(resolveDocumentMimeType('cours.pdf')).toBe('application/pdf');
+      expect(getDocumentBadgeMeta('cours.pdf').canPreviewPdf).toBe(true);
+      expect(getDocumentBadgeMeta('data.csv').canPreviewCsv).toBe(true);
+      expect(getDocumentBadgeMeta('budget.xlsx').label).toBe('XLSX');
+
+      const docStory = await addStoryItem({
+        date: '2026-12-23',
+        kind: 'document',
+        blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+        file_name: 'planning_2027.pdf',
+        mime_type: 'application/pdf',
+        caption: 'Mon planning PDF',
+      });
+      const stories = await listStoriesByDate('2026-12-23');
+      expect(stories.some((s) => s.id === docStory.id && s.kind === 'document')).toBe(true);
+
+      const fDoc = await createCustomFeature({
+        name: 'Mes cours',
+        description: 'Documents de classe',
+        style: 'document',
+      });
+      await addFeatureEntry({
+        feature_id: fDoc.id,
+        date: '2026-12-23',
+        text: 'Tableau CSV',
+        media_kind: 'document',
+        blob: new Blob(['nom,note\nMiaro,18'], { type: 'text/csv' }),
+        file_name: 'notes.csv',
+      });
+      const docEntries = await listFeatureEntries(fDoc.id);
+      expect(docEntries).toHaveLength(1);
+      expect(docEntries[0].media_kind).toBe('document');
+
+      const searchPdf = await searchAgendaAll('planning_2027', '2026-12-23');
+      expect(searchPdf.results.some((r) => r.source === 'story')).toBe(true);
+      const searchCsv = await searchAgendaAll('notes.csv', '2026-12-23');
+      expect(searchCsv.results.some((r) => r.source === 'custom_feature')).toBe(true);
     });
   });
 });

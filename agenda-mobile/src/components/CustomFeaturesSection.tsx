@@ -4,6 +4,7 @@ import {
   Bell,
   Check,
   CheckSquare,
+  FileArchive,
   FileText,
   Image as ImageIcon,
   Music,
@@ -12,6 +13,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  DOCUMENT_ACCEPT_ATTR,
+  isSupportedDocumentFile,
+  resolveDocumentMimeType,
+} from '../services/documentService';
 import {
   addFeatureEntry,
   archiveCustomFeature,
@@ -31,6 +37,7 @@ import type {
   CustomFeatureStyle,
 } from '../types/agenda';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
+import { DocumentBlobPreview } from './DocumentBlobPreview';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 
 interface CustomFeaturesSectionProps {
@@ -53,6 +60,8 @@ function StyleIcon({ style }: { style: CustomFeatureStyle }) {
       return <ImageIcon className="h-4 w-4" />;
     case 'audio':
       return <Music className="h-4 w-4" />;
+    case 'document':
+      return <FileArchive className="h-4 w-4" />;
   }
 }
 
@@ -86,6 +95,17 @@ function EntryBlobPreview({ entry }: { entry: AgendaCustomFeatureEntry }) {
       <div className="rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-2 text-[11px] font-semibold text-rose-800 dark:border-rose-800/60 dark:bg-rose-950/50 dark:text-rose-200 break-words">
         {mediaError}
       </div>
+    );
+  }
+  if (entry.media_kind === 'document') {
+    return (
+      <DocumentBlobPreview
+        id={entry.id}
+        blob={entry.blob}
+        fileName={entry.file_name}
+        mimeType={entry.mime_type}
+        sizeBytes={entry.size_bytes}
+      />
     );
   }
   if (entry.media_kind === 'image') {
@@ -199,12 +219,23 @@ function CustomFeatureCard({
 
   const handleUploadMedia = async (file: File | undefined) => {
     if (!file) return;
+    if (feature.style === 'document' && !isSupportedDocumentFile(file)) {
+      onError?.(
+        'Format non pris en charge. Utilise un fichier PDF, DOC, DOCX, PPT, PPTX, CSV, XLS ou XLSX.',
+      );
+      return;
+    }
     try {
-      const mediaKind: 'image' | 'video' | 'audio' = file.type.startsWith('video/')
-        ? 'video'
-        : file.type.startsWith('audio/')
-          ? 'audio'
-          : 'image';
+      const mediaKind: 'image' | 'video' | 'audio' | 'document' =
+        feature.style === 'document'
+          ? 'document'
+          : file.type.startsWith('video/')
+            ? 'video'
+            : file.type.startsWith('audio/')
+              ? 'audio'
+              : 'image';
+      const mimeType =
+        mediaKind === 'document' ? resolveDocumentMimeType(file.name, file.type) : file.type;
       await addFeatureEntry({
         feature_id: feature.id,
         date: selectedDate,
@@ -212,7 +243,7 @@ function CustomFeatureCard({
         media_kind: mediaKind,
         blob: file,
         file_name: file.name,
-        mime_type: file.type,
+        mime_type: mimeType,
       });
       setDraft('');
       await loadEntries();
@@ -403,12 +434,20 @@ function CustomFeatureCard({
             </button>
           )}
 
-          {(feature.style === 'gallery' || feature.style === 'audio') && (
+          {(feature.style === 'gallery' ||
+            feature.style === 'audio' ||
+            feature.style === 'document') && (
             <>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept={feature.style === 'gallery' ? 'image/*,video/*' : 'audio/*'}
+                accept={
+                  feature.style === 'document'
+                    ? DOCUMENT_ACCEPT_ATTR
+                    : feature.style === 'gallery'
+                      ? 'image/*,video/*'
+                      : 'audio/*'
+                }
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -422,7 +461,11 @@ function CustomFeatureCard({
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF639B] to-[#DB2777] px-3.5 py-1.5 text-xs font-bold text-white shadow-sm"
               >
                 <Plus className="h-3.5 w-3.5" />
-                {feature.style === 'gallery' ? 'Ajouter photo / vidéo' : 'Importer un audio'}
+                {feature.style === 'document'
+                  ? 'Ajouter PDF / DOC / PPTX / CSV / XLSX'
+                  : feature.style === 'gallery'
+                    ? 'Ajouter photo / vidéo'
+                    : 'Importer un audio'}
               </button>
               {feature.style === 'audio' && (
                 <VoiceRecorderButton onRecorded={handleVoiceRecorded} compact label="Vocal micro" />
@@ -575,7 +618,7 @@ export function CustomFeaturesSection({
             Mes propres fonctionnalités ({features.length})
           </h3>
           <p className="text-xs text-[#8B6B79] dark:text-pink-200/75 break-words">
-            Ajoute tes propres modules sans programmer (note, liste à cocher, rappel, galerie, audio).
+            Ajoute tes propres modules sans programmer (note, liste à cocher, rappel, galerie, audio, documents).
           </p>
         </div>
         <button
@@ -626,7 +669,7 @@ export function CustomFeaturesSection({
               <span className="text-xs font-bold text-[#4A192C] dark:text-pink-100">
                 Style prédéfini
               </span>
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {CUSTOM_FEATURE_STYLE_OPTIONS.map((opt) => {
                   const active = style === opt.id;
                   return (

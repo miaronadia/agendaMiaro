@@ -57,7 +57,7 @@ export interface AgendaDayData {
   journal?: string;
 }
 
-export type StoryMediaKind = 'text' | 'image' | 'video' | 'audio' | 'voice';
+export type StoryMediaKind = 'text' | 'image' | 'video' | 'audio' | 'voice' | 'document';
 
 export interface AgendaStoryItem {
   id: string;
@@ -93,7 +93,13 @@ export interface AgendaStoryBackupItem {
   updated_at?: string;
 }
 
-export type CustomFeatureStyle = 'note' | 'checklist' | 'reminder' | 'gallery' | 'audio';
+export type CustomFeatureStyle =
+  | 'note'
+  | 'checklist'
+  | 'reminder'
+  | 'gallery'
+  | 'audio'
+  | 'document';
 
 export interface AgendaCustomFeature {
   id: string;
@@ -114,7 +120,7 @@ export interface AgendaCustomFeatureEntry {
   done?: boolean;
   remind_at?: string | null;
   linked_reminder_uid?: string | null;
-  media_kind?: 'image' | 'video' | 'audio' | 'voice' | null;
+  media_kind?: 'image' | 'video' | 'audio' | 'voice' | 'document' | null;
   file_name?: string;
   mime_type?: string;
   size_bytes?: number;
