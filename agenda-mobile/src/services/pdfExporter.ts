@@ -35,8 +35,8 @@ const A4_H = 841.89;
 
 async function loadDefaultFonts(): Promise<{ regular: Uint8Array; bold: Uint8Array }> {
   const [regResp, boldResp] = await Promise.all([
-    fetch('./fonts/DejaVuSans.ttf'),
-    fetch('./fonts/DejaVuSans-Bold.ttf'),
+    fetch(`${import.meta.env.BASE_URL}fonts/DejaVuSans.ttf`),
+    fetch(`${import.meta.env.BASE_URL}fonts/DejaVuSans-Bold.ttf`),
   ]);
   if (!regResp.ok || !boldResp.ok) {
     throw new Error('Polices DejaVuSans introuvables pour le PDF.');

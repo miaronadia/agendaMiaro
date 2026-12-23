@@ -397,7 +397,7 @@ export default function App() {
         await reg.showNotification(title, {
           body,
           tag,
-          icon: './icons/icon-192.png',
+          icon: `${import.meta.env.BASE_URL}icons/icon-192.png`,
           requireInteraction: true,
         });
       } else {
