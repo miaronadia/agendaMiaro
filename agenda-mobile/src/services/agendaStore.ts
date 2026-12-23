@@ -11,6 +11,7 @@ import type {
   AgendaPageVersion,
   AgendaQuarterEvalData,
   AgendaReminder,
+  AgendaSearchResult,
   AgendaSettings,
   AgendaSoundBackupItem,
   AgendaWeekData,
@@ -95,6 +96,7 @@ export function defaultPageData(pageType: AgendaPageType, pageKey: string): AnyA
       priorities: ['', '', ''],
       hours,
       tasks: Array.from({ length: 5 }, () => ({ text: '', done: false })),
+      journal: '',
     } satisfies AgendaDayData;
   }
   if (pageType === 'month_eval') {
@@ -148,6 +150,7 @@ export function normalizePageData(
       text: String(tasksIn[i]?.text ?? ''),
       done: Boolean(tasksIn[i]?.done ?? false),
     }));
+    d.journal = String(rawD.journal ?? '');
     return d;
   }
   if (pageType === 'month_eval') {
@@ -268,7 +271,8 @@ export async function getAnnualCalendar(year: number): Promise<{
     const hasPrio = d.priorities?.some((x) => x.trim().length > 0);
     const hasHour = Object.values(d.hours || {}).some((x) => x.trim().length > 0);
     const hasTask = d.tasks?.some((t) => t.text.trim().length > 0 || t.done);
-    if (hasPrio || hasHour || hasTask) filledDays.add(p.page_key);
+    const hasJournal = (d.journal || '').trim().length > 0;
+    if (hasPrio || hasHour || hasTask || hasJournal) filledDays.add(p.page_key);
   }
 
   const months: AgendaCalendarMonth[] = [];
@@ -1179,4 +1183,289 @@ export async function confirmJsonBackupImport(preview: AgendaImportPreview): Pro
 
   await tx.done;
   return { merged_pages, merged_versions, merged_reminders, merged_reviews, merged_sounds };
+}
+
+function normalizeForSearch(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+const FR_MONTH_LOOKUP: Record<string, number> = {
+  janvier: 1,
+  janv: 1,
+  fevrier: 2,
+  fevr: 2,
+  mars: 3,
+  avril: 4,
+  avr: 4,
+  mai: 5,
+  juin: 6,
+  juillet: 7,
+  juil: 7,
+  aout: 8,
+  septembre: 9,
+  sept: 9,
+  octobre: 10,
+  oct: 10,
+  novembre: 11,
+  nov: 11,
+  decembre: 12,
+  dec: 12,
+};
+
+function isValidIsoDate(y: number, m: number, d: number): string | null {
+  if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+/**
+ * Détecte si la requête est une date précise :
+ * - YYYY-MM-DD (ex: 2026-01-18)
+ * - DD/MM/YYYY ou DD-MM-YYYY (ex: 18/01/2026)
+ * - JJ mois AAAA en français (ex: 18 janvier 2026)
+ */
+export function parseSearchDateQuery(query: string): string | null {
+  const clean = query.trim();
+  if (!clean) return null;
+
+  const isoMatch = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (isoMatch) {
+    return isValidIsoDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+
+  const frNumMatch = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (frNumMatch) {
+    return isValidIsoDate(Number(frNumMatch[3]), Number(frNumMatch[2]), Number(frNumMatch[1]));
+  }
+
+  const norm = normalizeForSearch(clean).replace(/\./g, '');
+  const frTextMatch = norm.match(/^(\d{1,2})\s+([a-z]+)\s+(\d{4})$/);
+  if (frTextMatch) {
+    const month = FR_MONTH_LOOKUP[frTextMatch[2]];
+    if (month) {
+      return isValidIsoDate(Number(frTextMatch[3]), month, Number(frTextMatch[1]));
+    }
+  }
+
+  return null;
+}
+
+function getDateRelation(isoDate: string, todayIso: string): 'past' | 'today' | 'future' {
+  if (isoDate === todayIso) return 'today';
+  return isoDate > todayIso ? 'future' : 'past';
+}
+
+export async function searchAgendaAll(
+  query: string,
+  todayIso: string,
+): Promise<{ exactDate: string | null; results: AgendaSearchResult[] }> {
+  const clean = query.trim();
+  if (!clean) return { exactDate: null, results: [] };
+
+  const exactDate = parseSearchDateQuery(clean);
+  const needle = normalizeForSearch(clean);
+  const results: AgendaSearchResult[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (item: AgendaSearchResult) => {
+    if (seen.has(item.id)) return;
+    seen.add(item.id);
+    results.push(item);
+  };
+
+  if (exactDate) {
+    pushUnique({
+      id: `exact:${exactDate}`,
+      date: exactDate,
+      source: 'day',
+      label: 'Accès direct à cette date',
+      snippet: exactDate,
+      relation: getDateRelation(exactDate, todayIso),
+    });
+  }
+
+  const db = await getAgendaDB();
+  const [pages, stories, features, featEntries] = await Promise.all([
+    db.getAllFromIndex('pages', 'by-archived', 0),
+    db.getAllFromIndex('stories', 'by-archived', 0),
+    db.getAllFromIndex('custom_features', 'by-archived', 0),
+    db.getAllFromIndex('custom_feature_entries', 'by-archived', 0),
+  ]);
+
+  const featureNameById = new Map(features.map((f) => [f.id, f.name]));
+
+  for (const p of pages) {
+    if (p.page_type === 'day') {
+      const d = p.data as AgendaDayData;
+      const dateMatch = exactDate !== null && p.page_key === exactDate;
+
+      const prios = d.priorities || [];
+      for (let i = 0; i < prios.length; i++) {
+        const txt = (prios[i] || '').trim();
+        if (txt && (dateMatch || normalizeForSearch(txt).includes(needle))) {
+          pushUnique({
+            id: `day_prio:${p.page_key}:${i}`,
+            date: p.page_key,
+            source: 'day',
+            label: `Priorité ${i + 1}`,
+            snippet: txt,
+            relation: getDateRelation(p.page_key, todayIso),
+          });
+        }
+      }
+
+      const tasks = d.tasks || [];
+      for (let i = 0; i < tasks.length; i++) {
+        const txt = (tasks[i]?.text || '').trim();
+        if (txt && (dateMatch || normalizeForSearch(txt).includes(needle))) {
+          pushUnique({
+            id: `day_task:${p.page_key}:${i}`,
+            date: p.page_key,
+            source: 'day',
+            label: `Tâche ${i + 1}`,
+            snippet: txt,
+            relation: getDateRelation(p.page_key, todayIso),
+          });
+        }
+      }
+
+      for (const [hr, val] of Object.entries(d.hours || {})) {
+        const txt = (val || '').trim();
+        if (txt && (dateMatch || normalizeForSearch(txt).includes(needle))) {
+          pushUnique({
+            id: `day_hr:${p.page_key}:${hr}`,
+            date: p.page_key,
+            source: 'day',
+            label: `Créneau ${hr}`,
+            snippet: txt,
+            relation: getDateRelation(p.page_key, todayIso),
+          });
+        }
+      }
+
+      const journal = (d.journal || '').trim();
+      if (journal && (dateMatch || normalizeForSearch(journal).includes(needle))) {
+        pushUnique({
+          id: `day_journal:${p.page_key}`,
+          date: p.page_key,
+          source: 'journal',
+          label: 'Journal',
+          snippet: journal,
+          relation: getDateRelation(p.page_key, todayIso),
+        });
+      }
+    } else if (p.page_type === 'week') {
+      const w = p.data as AgendaWeekData;
+      for (const [idxStr, txtRaw] of Object.entries(w.days || {})) {
+        const txt = (txtRaw || '').trim();
+        const dayIso = addDaysIso(w.week_start, Number(idxStr) || 0);
+        if (
+          txt &&
+          ((exactDate !== null && dayIso === exactDate) ||
+            normalizeForSearch(txt).includes(needle))
+        ) {
+          pushUnique({
+            id: `week_day:${dayIso}`,
+            date: dayIso,
+            source: 'week',
+            label: 'Planning semaine',
+            snippet: txt,
+            relation: getDateRelation(dayIso, todayIso),
+          });
+        }
+      }
+    }
+  }
+
+  for (const st of stories) {
+    const combined = `${st.text || ''} ${st.caption || ''} ${st.file_name || ''}`.trim();
+    if (
+      (exactDate !== null && st.date === exactDate) ||
+      (combined && normalizeForSearch(combined).includes(needle))
+    ) {
+      pushUnique({
+        id: `story:${st.id}`,
+        date: st.date,
+        source: 'story',
+        label: `Story (${st.kind})`,
+        snippet: st.caption || st.text || st.file_name || 'Média enregistré',
+        relation: getDateRelation(st.date, todayIso),
+      });
+    }
+  }
+
+  for (const entry of featEntries) {
+    const fname = featureNameById.get(entry.feature_id) || 'Fonctionnalité perso';
+    const combined = `${entry.text || ''} ${entry.file_name || ''} ${fname}`.trim();
+    if (
+      (exactDate !== null && entry.date === exactDate) ||
+      (combined && normalizeForSearch(combined).includes(needle))
+    ) {
+      pushUnique({
+        id: `feat:${entry.id}`,
+        date: entry.date,
+        source: 'custom_feature',
+        label: fname,
+        snippet: entry.text || entry.file_name || 'Élément enregistré',
+        relation: getDateRelation(entry.date, todayIso),
+      });
+    }
+  }
+
+  results.sort((a, b) => {
+    if (a.id.startsWith('exact:')) return -1;
+    if (b.id.startsWith('exact:')) return 1;
+    return b.date.localeCompare(a.date);
+  });
+
+  return { exactDate, results };
+}
+
+export async function listUpcomingPlannedDays(
+  todayIso: string,
+  limit = 6,
+): Promise<Array<{ date: string; preview: string; count: number }>> {
+  const db = await getAgendaDB();
+  const [pages, stories] = await Promise.all([
+    db.getAllFromIndex('pages', 'by-archived', 0),
+    db.getAllFromIndex('stories', 'by-archived', 0),
+  ]);
+
+  const byDate = new Map<string, { items: string[]; count: number }>();
+  const addItem = (date: string, text: string) => {
+    if (date <= todayIso) return;
+    const cur = byDate.get(date) || { items: [], count: 0 };
+    cur.count += 1;
+    if (text.trim() && cur.items.length < 2) cur.items.push(text.trim());
+    byDate.set(date, cur);
+  };
+
+  for (const p of pages) {
+    if (p.page_type !== 'day' || p.page_key <= todayIso) continue;
+    const d = p.data as AgendaDayData;
+    for (const pr of d.priorities || []) if (pr.trim()) addItem(p.page_key, pr);
+    for (const t of d.tasks || []) if (t.text.trim()) addItem(p.page_key, t.text);
+    for (const v of Object.values(d.hours || {})) if (v.trim()) addItem(p.page_key, v);
+    if ((d.journal || '').trim()) addItem(p.page_key, d.journal!);
+  }
+
+  for (const s of stories) {
+    if (s.date <= todayIso) continue;
+    addItem(s.date, s.caption || s.text || s.file_name || `Story ${s.kind}`);
+  }
+
+  return Array.from(byDate.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(0, limit)
+    .map(([date, info]) => ({
+      date,
+      preview: info.items.join(' • ') || 'Contenu prévu',
+      count: info.count,
+    }));
 }

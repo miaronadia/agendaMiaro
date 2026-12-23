@@ -54,6 +54,85 @@ export interface AgendaDayData {
   priorities: [string, string, string];
   hours: Record<string, string>;
   tasks: AgendaDayTask[];
+  journal?: string;
+}
+
+export type StoryMediaKind = 'text' | 'image' | 'video' | 'audio' | 'voice';
+
+export interface AgendaStoryItem {
+  id: string;
+  date: string; // YYYY-MM-DD
+  kind: StoryMediaKind;
+  text: string;
+  caption?: string;
+  file_name?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  duration_sec?: number | null;
+  blob?: Blob | null;
+  is_archived: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgendaStoryBackupItem {
+  id: string;
+  date: string;
+  kind: StoryMediaKind;
+  text: string;
+  caption?: string;
+  file_name?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  duration_sec?: number | null;
+  data_base64?: string | null;
+  is_archived?: number | boolean;
+  archived_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type CustomFeatureStyle = 'note' | 'checklist' | 'reminder' | 'gallery' | 'audio';
+
+export interface AgendaCustomFeature {
+  id: string;
+  name: string;
+  description: string;
+  style: CustomFeatureStyle;
+  is_archived: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgendaCustomFeatureEntry {
+  id: string;
+  feature_id: string;
+  date: string; // YYYY-MM-DD
+  text: string;
+  done?: boolean;
+  remind_at?: string | null;
+  linked_reminder_uid?: string | null;
+  media_kind?: 'image' | 'video' | 'audio' | 'voice' | null;
+  file_name?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  duration_sec?: number | null;
+  blob?: Blob | null;
+  is_archived: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgendaSearchResult {
+  id: string;
+  date: string;
+  source: 'day' | 'journal' | 'story' | 'week' | 'custom_feature';
+  label: string;
+  snippet: string;
+  relation: 'past' | 'today' | 'future';
 }
 
 export interface AgendaMonthEvalRow {

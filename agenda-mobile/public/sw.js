@@ -1,5 +1,5 @@
 /* Service Worker PWA hors ligne — Agenda MIARO */
-const CACHE_NAME = 'agenda-miaro-pwa-v2';
+const CACHE_NAME = 'agenda-miaro-pwa-v3';
 const CORE_ASSETS = [
   './',
   './index.html',

@@ -676,7 +676,7 @@ export function RemindersSection({
                     </span>
                     <div className="min-w-0">
                       <p
-                        className={`text-xs font-extrabold truncate ${
+                        className={`text-xs font-extrabold whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
                           r.is_completed
                             ? 'line-through text-slate-400'
                             : 'text-[#3D1828] dark:text-pink-50'
@@ -684,7 +684,7 @@ export function RemindersSection({
                       >
                         {r.title}
                       </p>
-                      <p className="text-[11px] font-medium text-[#8B6B79] dark:text-pink-200/70 truncate">
+                      <p className="text-[11px] font-medium text-[#8B6B79] dark:text-pink-200/70 break-words">
                         {r.recurrence === 'weekly_sunday'
                           ? `Dimanche ${r.recurrence_time}`
                           : r.recurrence === 'daily'

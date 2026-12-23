@@ -1,10 +1,13 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type {
+  AgendaCustomFeature,
+  AgendaCustomFeatureEntry,
   AgendaCustomSound,
   AgendaPageRecord,
   AgendaPageVersion,
   AgendaReminder,
   AgendaSettings,
+  AgendaStoryItem,
   AgendaWeeklyReview,
 } from '../types/agenda';
 
@@ -38,10 +41,25 @@ interface AgendaDBSchema extends DBSchema {
     value: AgendaCustomSound;
     indexes: { 'by-archived': number };
   };
+  stories: {
+    key: string; // id
+    value: AgendaStoryItem;
+    indexes: { 'by-date': string; 'by-archived': number };
+  };
+  custom_features: {
+    key: string; // id
+    value: AgendaCustomFeature;
+    indexes: { 'by-archived': number };
+  };
+  custom_feature_entries: {
+    key: string; // id
+    value: AgendaCustomFeatureEntry;
+    indexes: { 'by-feature': string; 'by-date': string; 'by-archived': number };
+  };
 }
 
 const DB_NAME = 'agenda_miaro_offline_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<AgendaDBSchema>> | null = null;
 
@@ -72,6 +90,21 @@ export function getAgendaDB(): Promise<IDBPDatabase<AgendaDBSchema>> {
         if (!db.objectStoreNames.contains('sounds')) {
           const sounds = db.createObjectStore('sounds', { keyPath: 'id' });
           sounds.createIndex('by-archived', 'is_archived');
+        }
+        if (!db.objectStoreNames.contains('stories')) {
+          const stories = db.createObjectStore('stories', { keyPath: 'id' });
+          stories.createIndex('by-date', 'date');
+          stories.createIndex('by-archived', 'is_archived');
+        }
+        if (!db.objectStoreNames.contains('custom_features')) {
+          const feats = db.createObjectStore('custom_features', { keyPath: 'id' });
+          feats.createIndex('by-archived', 'is_archived');
+        }
+        if (!db.objectStoreNames.contains('custom_feature_entries')) {
+          const entries = db.createObjectStore('custom_feature_entries', { keyPath: 'id' });
+          entries.createIndex('by-feature', 'feature_id');
+          entries.createIndex('by-date', 'date');
+          entries.createIndex('by-archived', 'is_archived');
         }
       },
     });

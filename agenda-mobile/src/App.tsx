@@ -27,6 +27,19 @@ import {
   RemindersSection,
   type ActiveAlarmItem,
 } from './components/RemindersSection';
+import { AutoResizeTextarea } from './components/AutoResizeTextarea';
+import { CustomFeaturesSection } from './components/CustomFeaturesSection';
+import { DayStoriesSection } from './components/DayStoriesSection';
+import { MalagasyCalendarBadge } from './components/MalagasyCalendarBadge';
+import { SearchAndPlanningBar } from './components/SearchAndPlanningBar';
+import {
+  listArchivedCustomFeatures,
+  restoreCustomFeature,
+} from './services/customFeatureStore';
+import {
+  getMalagasyCycleDay,
+  getYearMoonPhasesMap,
+} from './services/malagasyCalendar';
 import {
   addDaysIso,
   applyReviewGoalsToNextWeek,
@@ -71,6 +84,7 @@ import {
 } from './services/soundService';
 import type {
   AgendaCalendarMonth,
+  AgendaCustomFeature,
   AgendaCustomSound,
   AgendaDayData,
   AgendaImportPreview,
@@ -98,6 +112,19 @@ const WEEKDAY_SHORT = ['Lu', 'Ma', 'Me', 'Je', 'Ve', 'Sa', 'Di'];
 function formatDateFr(isoDate: string): string {
   const [y, m, d] = isoDate.split('-');
   return `${d}/${m}/${y}`;
+}
+
+function getLocalTodayIso(): string {
+  return toLocalDateTimeStr(new Date()).slice(0, 10);
+}
+
+function formatTodayLongFr(date = new Date()): string {
+  return date.toLocaleDateString('fr-FR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
 }
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -187,14 +214,32 @@ export default function App() {
     }
   }, [theme]);
 
-  const [settings, setSettings] = useState<AgendaSettings | null>(null);
-  const [year, setYear] = useState<number>(2027);
-  const [ownerDraft, setOwnerDraft] = useState<string>('');
-  const [section, setSection] = useState<AgendaSection>('annual');
+  const initialTodayRef = useRef<string>(getLocalTodayIso());
+  const [todayIso, setTodayIso] = useState<string>(initialTodayRef.current);
+  const [todayLongFr, setTodayLongFr] = useState<string>(() => formatTodayLongFr());
 
-  const [selectedDay, setSelectedDay] = useState<string>('2027-01-04');
-  const [selectedWeekStart, setSelectedWeekStart] = useState<string>('2027-01-04');
-  const [selectedMonth, setSelectedMonth] = useState<number>(1);
+  const [settings, setSettings] = useState<AgendaSettings | null>(null);
+  const [year, setYear] = useState<number>(() => Number(initialTodayRef.current.slice(0, 4)));
+  const [ownerDraft, setOwnerDraft] = useState<string>('');
+  const [section, setSection] = useState<AgendaSection>('day');
+
+  const [selectedDay, setSelectedDay] = useState<string>(initialTodayRef.current);
+  const [selectedWeekStart, setSelectedWeekStart] = useState<string>(() =>
+    getMondayIso(initialTodayRef.current),
+  );
+  const [selectedMonth, setSelectedMonth] = useState<number>(() =>
+    Number(initialTodayRef.current.slice(5, 7)),
+  );
+  const [searchRefreshToken, setSearchRefreshToken] = useState<number>(0);
+
+  const selectedDayRef = useRef<string>(selectedDay);
+  const todayIsoRef = useRef<string>(todayIso);
+  useEffect(() => {
+    selectedDayRef.current = selectedDay;
+  }, [selectedDay]);
+  useEffect(() => {
+    todayIsoRef.current = todayIso;
+  }, [todayIso]);
 
   const [annualMonths, setAnnualMonths] = useState<AgendaCalendarMonth[]>([]);
   const [weekPage, setWeekPage] = useState<AgendaPageRecord<AgendaWeekData> | null>(null);
@@ -239,7 +284,7 @@ export default function App() {
 
   const [showReminderModal, setShowReminderModal] = useState(false);
   const [remTitle, setRemTitle] = useState('');
-  const [remDateTime, setRemDateTime] = useState('2027-01-04T09:00');
+  const [remDateTime, setRemDateTime] = useState(`${initialTodayRef.current}T09:00`);
   const [remMinutesBefore, setRemMinutesBefore] = useState<number>(0);
   const [remRecurrence, setRemRecurrence] = useState<'none' | 'daily' | 'weekly_sunday'>('none');
   const [remRecurrenceTime, setRemRecurrenceTime] = useState('19:00');
@@ -275,6 +320,7 @@ export default function App() {
     pages: AgendaPageRecord[];
     reminders: AgendaReminder[];
     sounds: AgendaCustomSound[];
+    features: AgendaCustomFeature[];
   } | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const [importPreview, setImportPreview] = useState<AgendaImportPreview | null>(null);
@@ -285,19 +331,46 @@ export default function App() {
     () => `${year}-${String(selectedMonth).padStart(2, '0')}`,
     [year, selectedMonth],
   );
+  const yearMoonPhases = useMemo(() => getYearMoonPhasesMap(year), [year]);
+
+  const jumpToDate = useCallback((isoDate: string) => {
+    const [yStr, mStr] = isoDate.split('-');
+    const yNum = Number(yStr);
+    const mNum = Number(mStr);
+    if (Number.isFinite(yNum)) setYear(yNum);
+    if (Number.isFinite(mNum)) setSelectedMonth(mNum);
+    setSelectedDay(isoDate);
+    setSelectedWeekStart(getMondayIso(isoDate));
+    setSection('day');
+  }, []);
+
+  const handleGoToday = useCallback(() => {
+    const nowToday = getLocalTodayIso();
+    setTodayIso(nowToday);
+    setTodayLongFr(formatTodayLongFr());
+    jumpToDate(nowToday);
+  }, [jumpToDate]);
+
+  const syncLocalDayRollover = useCallback(() => {
+    const now = new Date();
+    const nowIso = toLocalDateTimeStr(now).slice(0, 10);
+    if (nowIso !== todayIsoRef.current) {
+      const prevToday = todayIsoRef.current;
+      todayIsoRef.current = nowIso;
+      setTodayIso(nowIso);
+      setTodayLongFr(formatTodayLongFr(now));
+      // Si l'utilisateur était sur la journée précédente d'aujourd'hui, on bascule automatiquement
+      if (selectedDayRef.current === prevToday) {
+        const [yStr, mStr] = nowIso.split('-');
+        setYear(Number(yStr));
+        setSelectedMonth(Number(mStr));
+        setSelectedDay(nowIso);
+        setSelectedWeekStart(getMondayIso(nowIso));
+      }
+    }
+  }, []);
 
   // Données dérivées purement visuelles (style, anneaux SVG, pastilles calendrier)
-  const todayIso = useMemo(() => toLocalDateTimeStr(new Date()).slice(0, 10), []);
-  const todayLongFr = useMemo(
-    () =>
-      new Date().toLocaleDateString('fr-FR', {
-        weekday: 'long',
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric',
-      }),
-    [],
-  );
   const reminderDates = useMemo(() => {
     const dates = new Set<string>();
     for (const r of reminders) {
@@ -456,11 +529,15 @@ export default function App() {
         customSoundsRef.current = sounds;
         setSettings(s);
         setCustomSounds(sounds);
-        setYear(s.default_year);
         setOwnerDraft(s.owner_name || '');
-        const baseMonday = getMondayIso(`${s.default_year}-01-04`);
-        setSelectedDay(baseMonday);
-        setSelectedWeekStart(baseMonday);
+        // Aujourd'hui par défaut (date locale), sans avancer ni reculer
+        const localToday = getLocalTodayIso();
+        setTodayIso(localToday);
+        setTodayLongFr(formatTodayLongFr());
+        setYear(Number(localToday.slice(0, 4)));
+        setSelectedMonth(Number(localToday.slice(5, 7)));
+        setSelectedDay(localToday);
+        setSelectedWeekStart(getMondayIso(localToday));
         setStoragePersisted(persistRes.persisted);
         setWeeklyBackupDue(backupDue);
         setReviews(revs);
@@ -482,11 +559,13 @@ export default function App() {
         }),
       );
       setAudioStatus(getAudioPermissionStatus());
+      syncLocalDayRollover();
       void refreshReminders();
     }, 1000);
 
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
+        syncLocalDayRollover();
         void refreshReminders();
       }
     };
@@ -500,7 +579,7 @@ export default function App() {
       clearInterval(tickId);
       if (activeAlarmStopRef.current) activeAlarmStopRef.current();
     };
-  }, [refreshReminders]);
+  }, [refreshReminders, syncLocalDayRollover]);
 
   const loadActiveSection = useCallback(async () => {
     try {
@@ -544,6 +623,7 @@ export default function App() {
         const saved = await saveAgendaPage<T>(pageType, pageKey, nextData, 'manual');
         onSaved(saved);
         setSavingLabel(`Sauvegardé (v${saved.version})`);
+        setSearchRefreshToken((t) => t + 1);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Erreur sauvegarde.');
       }
@@ -561,6 +641,7 @@ export default function App() {
     const saved = await saveAgendaPage<T>(pageType, pageKey, data, 'manual');
     onSaved(saved);
     setSavingLabel(`Enregistré (v${saved.version})`);
+    setSearchRefreshToken((t) => t + 1);
   };
 
   const handleInstallPwa = async () => {
@@ -827,9 +908,9 @@ export default function App() {
     const tasksPct = tasksDenom > 0 ? Math.round((tasksDone / tasksDenom) * 100) : 0;
 
     return (
-      <div className="agenda-card p-4 sm:p-5 space-y-4">
+      <div className="agenda-card p-4 sm:p-5 space-y-4 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-pink-100/80 pb-3 dark:border-pink-900/40">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <CircularProgressRing
               percent={tasksPct}
               size={52}
@@ -838,10 +919,22 @@ export default function App() {
               progressClass="stroke-[#EC4899]"
               textClass="text-[#9D174D] dark:text-pink-200 text-[11px]"
             />
-            <div>
-              <p className={`text-base font-extrabold ${isWeekend ? 'text-[#DB2777] dark:text-pink-400' : 'text-[#3D1828] dark:text-pink-50'}`}>
-                {WEEKDAY_NAMES_FR[wdIdx]} {formatDateFr(dayIso)}
-              </p>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className={`text-base font-extrabold break-words ${isWeekend ? 'text-[#DB2777] dark:text-pink-400' : 'text-[#3D1828] dark:text-pink-50'}`}>
+                  {WEEKDAY_NAMES_FR[wdIdx]} {formatDateFr(dayIso)}
+                </p>
+                {dayIso === todayIso && (
+                  <span className="rounded-full bg-pink-600 px-2.5 py-0.5 text-[10px] font-extrabold text-white">
+                    Aujourd&apos;hui
+                  </span>
+                )}
+                {dayIso > todayIso && (
+                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-extrabold text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-200">
+                    Jour à venir
+                  </span>
+                )}
+              </div>
               <p className="text-xs font-semibold text-[#8B6B79] dark:text-pink-200/70">
                 {page.version > 0 ? `Version v${page.version}` : 'Nouvelle page'} • {tasksDone}/{tasksDenom} tâche(s)
               </p>
@@ -882,18 +975,29 @@ export default function App() {
           </div>
         </div>
 
+        {/* Bandeau de planification anticipée sur les jours futurs */}
+        {dayIso > todayIso && (
+          <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/90 px-3.5 py-2 text-xs font-semibold text-indigo-900 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-100 break-words">
+            Planification anticipée : tout ce que tu écris ici s&apos;affichera automatiquement le{' '}
+            <strong>{formatDateFr(dayIso)}</strong> dans « Mon quotidien ».
+          </div>
+        )}
+
+        {/* Calendrier malgache (cycle 28 jours + phase de lune astronomique à Madagascar) */}
+        <MalagasyCalendarBadge isoDate={dayIso} />
+
         {/* 3 Priorités */}
         <div className="space-y-2">
           <p className="text-xs font-extrabold uppercase tracking-wider text-[#BE185D] dark:text-pink-300">
             Top 3 Priorités
           </p>
           {[0, 1, 2].map((idx) => (
-            <div key={idx} className="agenda-subcard flex items-center gap-3 px-3 py-2">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF639B] to-[#DB2777] text-xs font-extrabold text-white shadow-sm">
+            <div key={idx} className="agenda-subcard flex items-start gap-3 px-3 py-2 min-w-0">
+              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF639B] to-[#DB2777] text-xs font-extrabold text-white shadow-sm">
                 {idx + 1}
               </span>
-              <input
-                type="text"
+              <AutoResizeTextarea
+                minRows={1}
                 value={page.data.priorities[idx] || ''}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -904,7 +1008,7 @@ export default function App() {
                   });
                 }}
                 placeholder={`Priorité ${idx + 1}...`}
-                className="min-h-[36px] flex-1 bg-transparent text-xs font-bold text-[#3D1828] placeholder:font-medium placeholder:text-[#A38492] focus:outline-none dark:text-pink-50"
+                className="min-h-[36px] min-w-0 flex-1 bg-transparent py-1.5 text-xs font-bold leading-relaxed text-[#3D1828] placeholder:font-medium placeholder:text-[#A38492] focus:outline-none dark:text-pink-50"
               />
             </div>
           ))}
@@ -927,7 +1031,7 @@ export default function App() {
             />
           </div>
           {page.data.tasks.map((task, idx) => (
-            <div key={idx} className="agenda-subcard flex items-center gap-2.5 px-3 py-1.5">
+            <div key={idx} className="agenda-subcard flex items-start gap-2.5 px-3 py-2 min-w-0">
               <input
                 type="checkbox"
                 checked={task.done}
@@ -938,10 +1042,10 @@ export default function App() {
                     tasks: prev.tasks.map((t, i) => (i === idx ? { ...t, done: checked } : t)),
                   }));
                 }}
-                className="h-5 w-5 shrink-0 rounded-full accent-pink-600"
+                className="mt-2 h-5 w-5 shrink-0 rounded-full accent-pink-600"
               />
-              <input
-                type="text"
+              <AutoResizeTextarea
+                minRows={1}
                 value={task.text}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -951,7 +1055,7 @@ export default function App() {
                   }));
                 }}
                 placeholder={`Tâche ${idx + 1}...`}
-                className={`min-h-[38px] flex-1 bg-transparent text-xs font-bold focus:outline-none ${
+                className={`min-h-[36px] min-w-0 flex-1 bg-transparent py-1.5 text-xs font-bold leading-relaxed focus:outline-none ${
                   task.done
                     ? 'line-through text-[#A38492]'
                     : 'text-[#3D1828] dark:text-pink-50'
@@ -960,7 +1064,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => openReminderForSlot(task.text || `Tâche ${idx + 1}`, dayIso, `task_${idx + 1}`)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFE4F0] text-[#BE185D] hover:bg-pink-200 dark:bg-pink-900/50 dark:text-pink-200"
+                className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFE4F0] text-[#BE185D] hover:bg-pink-200 dark:bg-pink-900/50 dark:text-pink-200"
                 title="Rappel pour cette tâche"
               >
                 <Bell className="h-4 w-4" />
@@ -969,30 +1073,62 @@ export default function App() {
           ))}
         </div>
 
+        {/* Journal du jour (texte libre) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-[#BE185D] dark:text-pink-300">
+              Journal libre
+            </p>
+            <span className="text-[11px] font-semibold text-[#8B6B79] dark:text-pink-200/70">
+              Lié au {formatDateFr(dayIso)}
+            </span>
+          </div>
+          <div className="agenda-subcard p-3">
+            <AutoResizeTextarea
+              minRows={3}
+              value={page.data.journal || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                updateDay((prev) => ({ ...prev, journal: val }));
+              }}
+              placeholder="Écris librement sur ta journée, tes pensées, ce qui est prévu ou tes souvenirs..."
+              className="w-full min-w-0 bg-transparent text-xs font-medium leading-relaxed text-[#3D1828] placeholder:text-[#A38492] focus:outline-none dark:text-pink-50"
+            />
+          </div>
+        </div>
+
+        {/* Stories multimédias (texte, images, vidéos, chansons/audio, vocaux micro) */}
+        <DayStoriesSection
+          dateIso={dayIso}
+          onChanged={() => setSearchRefreshToken((t) => t + 1)}
+          onError={(msg) => setErrorMsg(msg)}
+          onStatus={(msg) => setStatusMsg(msg)}
+        />
+
         {/* Créneaux 07h - 21h */}
         <div className="space-y-1.5">
           <p className="text-xs font-extrabold uppercase tracking-wider text-[#BE185D] dark:text-pink-300">
             Créneaux 07h – 21h
           </p>
           {HOURS_07_21.map((hr) => (
-            <div key={hr} className="flex items-center gap-2 rounded-2xl bg-[#FFF8FB] px-3 py-1.5 border border-pink-100/70 dark:bg-[#2D1724]/80 dark:border-pink-900/30">
-              <span className="w-12 shrink-0 text-xs font-extrabold text-[#DB2777] dark:text-pink-300">{hr}</span>
-              <input
-                type="text"
+            <div key={hr} className="flex items-start gap-2 rounded-2xl bg-[#FFF8FB] px-3 py-1.5 border border-pink-100/70 dark:bg-[#2D1724]/80 dark:border-pink-900/30 min-w-0">
+              <span className="mt-2 w-12 shrink-0 text-xs font-extrabold text-[#DB2777] dark:text-pink-300">{hr}</span>
+              <AutoResizeTextarea
+                minRows={1}
                 value={page.data.hours[hr] || ''}
                 onChange={(e) => {
                   const val = e.target.value;
                   updateDay((prev) => ({ ...prev, hours: { ...prev.hours, [hr]: val } }));
                 }}
                 placeholder="..."
-                className="min-h-[34px] flex-1 bg-transparent text-xs font-semibold text-[#3D1828] placeholder:text-[#B494A3] focus:outline-none dark:text-pink-50"
+                className="min-h-[34px] min-w-0 flex-1 bg-transparent py-1.5 text-xs font-semibold leading-relaxed text-[#3D1828] placeholder:text-[#B494A3] focus:outline-none dark:text-pink-50"
               />
               <button
                 type="button"
                 onClick={() =>
                   openReminderForSlot(page.data.hours[hr] || `Créneau ${hr}`, dayIso, `hour_${hr}`, hr)
                 }
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#BE185D] hover:bg-pink-100 dark:text-pink-300 dark:hover:bg-pink-950/60"
+                className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#BE185D] hover:bg-pink-100 dark:text-pink-300 dark:hover:bg-pink-950/60"
                 title={`Rappel à ${hr}`}
               >
                 <Clock className="h-3.5 w-3.5" />
@@ -1124,7 +1260,13 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={async () => setArchivesModal(await listArchivedItems())}
+                onClick={async () => {
+                  const [base, features] = await Promise.all([
+                    listArchivedItems(),
+                    listArchivedCustomFeatures(),
+                  ]);
+                  setArchivesModal({ ...base, features });
+                }}
                 className="inline-flex min-h-[38px] items-center gap-1 rounded-full border border-pink-200/80 bg-white/90 px-3 py-1 font-bold text-[#6E2346] dark:border-pink-800/50 dark:bg-[#2C1623] dark:text-pink-100"
               >
                 <Archive className="h-3.5 w-3.5" /> Archives
@@ -1138,7 +1280,7 @@ export default function App() {
               [
                 { id: 'annual', label: 'Calendrier annuel', icon: LayoutGrid },
                 { id: 'week', label: 'Semaine (Dimanche)', icon: CalendarIcon },
-                { id: 'day', label: 'Planning quotidien', icon: Clock },
+                { id: 'day', label: 'Mon quotidien', icon: Clock },
                 { id: 'month_eval', label: 'Éval. mensuelle', icon: Check },
                 { id: 'quarter_eval', label: 'Éval. trimestrielle', icon: Save },
               ] as const
@@ -1394,28 +1536,37 @@ export default function App() {
                     wk.map((cell, dIdx) => {
                       const isToday = cell.in_month && cell.date === todayIso;
                       const hasReminder = cell.in_month && reminderDates.has(cell.date);
+                      const mgCycle = cell.in_month ? getMalagasyCycleDay(cell.date) : null;
+                      const moon = cell.in_month ? yearMoonPhases.get(cell.date) ?? null : null;
+                      const tip = mgCycle
+                        ? `${mgCycle.name} (${mgCycle.quality})${
+                            moon ? ` • ${moon.malagasyName} ${moon.symbol} (${moon.madagascarTime})` : ''
+                          }`
+                        : undefined;
                       return (
                         <button
                           key={`${wIdx}-${dIdx}`}
                           type="button"
                           disabled={!cell.in_month}
-                          onClick={() => {
-                            setSelectedDay(cell.date);
-                            setSelectedWeekStart(getMondayIso(cell.date));
-                            setSection('day');
-                          }}
-                          className={`relative flex min-h-[34px] items-center justify-center rounded-full text-xs transition ${
+                          title={tip}
+                          onClick={() => jumpToDate(cell.date)}
+                          className={`relative flex min-h-[38px] flex-col items-center justify-center rounded-full text-xs transition ${
                             !cell.in_month
                               ? 'opacity-0 pointer-events-none'
                               : isToday
                                 ? 'bg-gradient-to-br from-[#FF5C93] to-[#DB2777] font-extrabold text-white shadow-[0_6px_14px_-4px_rgba(219,39,119,0.65)]'
-                                : cell.is_weekend
-                                  ? 'font-extrabold text-[#DB2777] hover:bg-[#FFE8F1] dark:text-pink-400 dark:hover:bg-pink-950/60'
-                                  : 'font-bold text-[#3D1828] hover:bg-[#FFE8F1] dark:text-pink-100 dark:hover:bg-pink-950/60'
+                                : mgCycle?.isHaravoana
+                                  ? 'bg-amber-100/90 font-extrabold text-amber-900 ring-1 ring-amber-400 hover:bg-amber-200/80 dark:bg-amber-950/60 dark:text-amber-200 dark:ring-amber-500/70'
+                                  : cell.is_weekend
+                                    ? 'font-extrabold text-[#DB2777] hover:bg-[#FFE8F1] dark:text-pink-400 dark:hover:bg-pink-950/60'
+                                    : 'font-bold text-[#3D1828] hover:bg-[#FFE8F1] dark:text-pink-100 dark:hover:bg-pink-950/60'
                           }`}
                         >
-                          {cell.day}
-                          {(hasReminder || cell.has_entries) && cell.in_month && (
+                          <span className="leading-none">{cell.day}</span>
+                          {moon && cell.in_month && (
+                            <span className="text-[9px] leading-none mt-0.5">{moon.symbol}</span>
+                          )}
+                          {(hasReminder || cell.has_entries) && cell.in_month && !moon && (
                             <span
                               className={`absolute bottom-1 left-1/2 h-1.5 w-1.5 -translate-x-1/2 rounded-full ${
                                 isToday
@@ -1508,8 +1659,8 @@ export default function App() {
                         Ouvrir le jour →
                       </button>
                     </div>
-                    <textarea
-                      rows={4}
+                    <AutoResizeTextarea
+                      minRows={3}
                       value={weekPage.data.days[String(idx)] || ''}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -1521,7 +1672,7 @@ export default function App() {
                         scheduleAutoSave('week', selectedWeekStart, nextData, setWeekPage);
                       }}
                       placeholder={`Planification pour ${wdName.toLowerCase()}...`}
-                      className="w-full rounded-2xl border border-pink-200/80 bg-white/95 p-3 text-xs font-medium text-[#3D1828] focus:border-pink-500 focus:outline-none dark:border-pink-900/50 dark:bg-[#1B0D15] dark:text-pink-50"
+                      className="w-full rounded-2xl border border-pink-200/80 bg-white/95 p-3 text-xs font-medium leading-relaxed text-[#3D1828] focus:border-pink-500 focus:outline-none dark:border-pink-900/50 dark:bg-[#1B0D15] dark:text-pink-50"
                     />
                   </div>
                 );
@@ -1530,30 +1681,39 @@ export default function App() {
           </div>
         )}
 
-        {/* 3. PLANNING QUOTIDIEN (1 jour mobile, 2 côte à côte sur grand écran) */}
+        {/* 3. MON QUOTIDIEN (1 jour mobile, 2 côte à côte sur grand écran) */}
         {section === 'day' && (
           <div className="space-y-4">
             <div className="agenda-card flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedDay(addDaysIso(selectedDay, -1))}
+                  onClick={() => jumpToDate(addDaysIso(selectedDay, -1))}
                   className="flex h-11 w-11 items-center justify-center rounded-full border border-pink-200/80 bg-[#FFF8FB] text-[#BE185D] dark:border-pink-900 dark:bg-[#1B0D15] dark:text-pink-200"
+                  aria-label="Jour précédent"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
                 <input
                   type="date"
                   value={selectedDay}
-                  onChange={(e) => e.target.value && setSelectedDay(e.target.value)}
+                  onChange={(e) => e.target.value && jumpToDate(e.target.value)}
                   className="min-h-[42px] rounded-full border border-pink-200/80 bg-[#FFF8FB] px-4 py-1 text-xs font-extrabold text-[#3D1828] dark:border-pink-900 dark:bg-[#1B0D15] dark:text-pink-50"
                 />
                 <button
                   type="button"
-                  onClick={() => setSelectedDay(addDaysIso(selectedDay, 1))}
+                  onClick={() => jumpToDate(addDaysIso(selectedDay, 1))}
                   className="flex h-11 w-11 items-center justify-center rounded-full border border-pink-200/80 bg-[#FFF8FB] text-[#BE185D] dark:border-pink-900 dark:bg-[#1B0D15] dark:text-pink-200"
+                  aria-label="Jour suivant"
                 >
                   <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGoToday}
+                  className={selectedDay === todayIso ? 'agenda-soft-pill min-h-[42px]' : 'agenda-pill-btn min-h-[42px]'}
+                >
+                  Aujourd&apos;hui
                 </button>
               </div>
               <span className="text-xs font-semibold text-[#8B6B79] dark:text-pink-200/75">
@@ -1561,12 +1721,28 @@ export default function App() {
               </span>
             </div>
 
+            {/* Barre de recherche (date précise / mot-clé passé & futur) + aperçu planification */}
+            <SearchAndPlanningBar
+              todayIso={todayIso}
+              refreshToken={searchRefreshToken}
+              onJumpToDate={jumpToDate}
+            />
+
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {renderDayColumn(dayPageA, setDayPageA, selectedDay)}
-              <div className="hidden lg:block">
+              <div className="hidden lg:block min-w-0">
                 {renderDayColumn(dayPageB, setDayPageB, secondDay)}
               </div>
             </div>
+
+            {/* Mes propres fonctionnalités sans programmer */}
+            <CustomFeaturesSection
+              selectedDate={selectedDay}
+              onRemindersChanged={refreshReminders}
+              onSearchRefresh={() => setSearchRefreshToken((t) => t + 1)}
+              onStatus={(msg) => setStatusMsg(msg)}
+              onError={(msg) => setErrorMsg(msg)}
+            />
           </div>
         )}
 
@@ -1639,8 +1815,8 @@ export default function App() {
                       }}
                       className="h-5 w-5 shrink-0 rounded-full accent-pink-600"
                     />
-                    <input
-                      type="text"
+                    <AutoResizeTextarea
+                      minRows={1}
                       value={rowObj.comment}
                       onChange={(e) => {
                         const nextData: AgendaMonthEvalData = {
@@ -1653,7 +1829,7 @@ export default function App() {
                         scheduleAutoSave('month_eval', monthKey, nextData, setMonthEvalPage);
                       }}
                       placeholder="Commentaire..."
-                      className="min-h-[36px] flex-1 rounded-xl bg-white/90 px-3 py-1 text-xs font-medium text-[#3D1828] focus:outline-none dark:bg-[#1B0D15] dark:text-pink-50"
+                      className="min-h-[36px] min-w-0 flex-1 rounded-xl bg-white/90 px-3 py-1.5 text-xs font-medium leading-relaxed text-[#3D1828] focus:outline-none dark:bg-[#1B0D15] dark:text-pink-50"
                     />
                   </div>
                 ))}
@@ -1688,8 +1864,8 @@ export default function App() {
                   <p className="text-xs font-extrabold uppercase tracking-wider text-[#BE185D] dark:text-pink-300">
                     {q} — Évaluation &amp; Objectifs
                   </p>
-                  <textarea
-                    rows={3}
+                  <AutoResizeTextarea
+                    minRows={3}
                     value={quarterEvalPage.data.quarters[q]?.evaluation || ''}
                     onChange={(e) => {
                       const nextData: AgendaQuarterEvalData = {
@@ -1703,10 +1879,10 @@ export default function App() {
                       scheduleAutoSave('quarter_eval', String(year), nextData, setQuarterEvalPage);
                     }}
                     placeholder={`Évaluation ${q}...`}
-                    className="w-full rounded-2xl border border-pink-200/80 bg-white/95 p-3 text-xs font-medium text-[#3D1828] focus:border-pink-500 focus:outline-none dark:border-pink-900/50 dark:bg-[#1B0D15] dark:text-pink-50"
+                    className="w-full rounded-2xl border border-pink-200/80 bg-white/95 p-3 text-xs font-medium leading-relaxed text-[#3D1828] focus:border-pink-500 focus:outline-none dark:border-pink-900/50 dark:bg-[#1B0D15] dark:text-pink-50"
                   />
-                  <textarea
-                    rows={3}
+                  <AutoResizeTextarea
+                    minRows={3}
                     value={quarterEvalPage.data.quarters[q]?.objectives || ''}
                     onChange={(e) => {
                       const nextData: AgendaQuarterEvalData = {
@@ -1720,7 +1896,7 @@ export default function App() {
                       scheduleAutoSave('quarter_eval', String(year), nextData, setQuarterEvalPage);
                     }}
                     placeholder={`Objectifs ${q}...`}
-                    className="w-full rounded-2xl border border-pink-200/80 bg-white/95 p-3 text-xs font-medium text-[#3D1828] focus:border-pink-500 focus:outline-none dark:border-pink-900/50 dark:bg-[#1B0D15] dark:text-pink-50"
+                    className="w-full rounded-2xl border border-pink-200/80 bg-white/95 p-3 text-xs font-medium leading-relaxed text-[#3D1828] focus:border-pink-500 focus:outline-none dark:border-pink-900/50 dark:bg-[#1B0D15] dark:text-pink-50"
                   />
                 </div>
               ))}
@@ -2010,10 +2186,28 @@ export default function App() {
             </div>
             {archivesModal.pages.length === 0 &&
             archivesModal.reminders.length === 0 &&
-            archivesModal.sounds.length === 0 ? (
+            archivesModal.sounds.length === 0 &&
+            archivesModal.features.length === 0 ? (
               <p className="text-xs text-[#8B6B79] dark:text-pink-200/75">Aucun élément archivé.</p>
             ) : (
               <div className="space-y-2 text-xs">
+                {archivesModal.features.map((f) => (
+                  <div key={f.id} className="agenda-subcard flex items-center justify-between gap-2 p-3">
+                    <span className="font-bold break-words">✨ {f.name} ({f.style})</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await restoreCustomFeature(f.id);
+                        setArchivesModal(null);
+                        setStatusMsg(`Fonctionnalité « ${f.name} » restaurée.`);
+                        await loadActiveSection();
+                      }}
+                      className="agenda-pill-btn min-h-[36px] px-3.5 py-1 text-[11px]"
+                    >
+                      Restaurer
+                    </button>
+                  </div>
+                ))}
                 {archivesModal.pages.map((p) => (
                   <div key={p.id} className="agenda-subcard flex items-center justify-between p-3">
                     <span className="font-bold">{p.id}</span>
