@@ -11,6 +11,10 @@ import type {
   AgendaSettings,
   AgendaStoryItem,
   AgendaWeeklyReview,
+  MoneyCategory,
+  MoneyExpense,
+  MoneyIncome,
+  MoneyWeeklyBudget,
 } from '../types/agenda';
 import { getAgendaSettings, normalizePageData, nowIso, updateAgendaSettings } from './agendaStore';
 import {
@@ -96,6 +100,10 @@ export interface AgendaZipManifest {
   custom_features: AgendaCustomFeature[];
   custom_feature_entries: AgendaZipFeatureEntryMeta[];
   events?: AgendaZipEventMeta[];
+  money_budgets?: MoneyWeeklyBudget[];
+  money_categories?: MoneyCategory[];
+  money_expenses?: MoneyExpense[];
+  money_income?: MoneyIncome[];
 }
 
 export interface AgendaZipImportPreview {
@@ -121,6 +129,14 @@ export interface AgendaZipImportPreview {
   events_new: number;
   events_updated: number;
   events_media_count: number;
+  money_budgets_new: number;
+  money_budgets_updated: number;
+  money_categories_new: number;
+  money_categories_updated: number;
+  money_expenses_new: number;
+  money_expenses_updated: number;
+  money_income_new: number;
+  money_income_updated: number;
   media_files_count: number;
   media_bytes: number;
   missing_media_count: number;
@@ -138,6 +154,10 @@ export interface AgendaZipImportResult {
   merged_features: number;
   merged_feature_entries: number;
   merged_events: number;
+  merged_money_budgets: number;
+  merged_money_categories: number;
+  merged_money_expenses: number;
+  merged_money_income: number;
   restored_media_files: number;
   missing_media_count: number;
   theme_restored: 'light' | 'dark' | null;
@@ -217,6 +237,10 @@ export interface ExportZipStats {
   features_count: number;
   feature_entries_count: number;
   events_count: number;
+  money_budgets_count: number;
+  money_categories_count: number;
+  money_expenses_count: number;
+  money_income_count: number;
   media_files_count: number;
   media_bytes: number;
   zip_bytes: number;
@@ -249,6 +273,10 @@ export async function exportFullZipBackup(
     custom_features,
     featureEntriesRaw,
     eventsRaw,
+    money_budgets,
+    money_categories,
+    money_expenses,
+    money_income,
   ] = await Promise.all([
     getAgendaSettings(),
     db.getAll('pages'),
@@ -260,6 +288,10 @@ export async function exportFullZipBackup(
     db.getAll('custom_features'),
     db.getAll('custom_feature_entries'),
     db.getAll('events'),
+    db.getAll('money_budgets'),
+    db.getAll('money_categories'),
+    db.getAll('money_expenses'),
+    db.getAll('money_income'),
   ]);
 
   const zipEntries: Zippable = {};
@@ -405,6 +437,10 @@ export async function exportFullZipBackup(
     custom_features,
     custom_feature_entries,
     events,
+    money_budgets,
+    money_categories,
+    money_expenses,
+    money_income,
   };
 
   zipEntries['manifest.json'] = [encodeUtf8(JSON.stringify(manifest)), { level: 6 }];
@@ -445,6 +481,10 @@ export async function exportFullZipBackup(
     features_count: custom_features.length,
     feature_entries_count: custom_feature_entries.length,
     events_count: events.length,
+    money_budgets_count: money_budgets.length,
+    money_categories_count: money_categories.length,
+    money_expenses_count: money_expenses.length,
+    money_income_count: money_income.length,
     media_files_count: mediaFilesCount,
     media_bytes: mediaBytes,
     zip_bytes: finalBytes.byteLength,
@@ -509,6 +549,10 @@ export async function previewFullZipBackupImport(
     existingFeatures,
     existingEntries,
     existingEvents,
+    existingBudgets,
+    existingCategories,
+    existingExpenses,
+    existingIncome,
   ] = await Promise.all([
     db.getAll('pages'),
     db.getAll('versions'),
@@ -519,6 +563,10 @@ export async function previewFullZipBackupImport(
     db.getAll('custom_features'),
     db.getAll('custom_feature_entries'),
     db.getAll('events'),
+    db.getAll('money_budgets'),
+    db.getAll('money_categories'),
+    db.getAll('money_expenses'),
+    db.getAll('money_income'),
   ]);
 
   const pageMap = new Map(existingPages.map((p) => [p.id, p]));
@@ -530,6 +578,10 @@ export async function previewFullZipBackupImport(
   const featureMap = new Map(existingFeatures.map((f) => [f.id, f]));
   const entryMap = new Map(existingEntries.map((e) => [e.id, e]));
   const eventMap = new Map(existingEvents.map((ev) => [ev.id, ev]));
+  const budgetMap = new Map(existingBudgets.map((b) => [b.week_start, b]));
+  const categoryMap = new Map(existingCategories.map((c) => [c.id, c]));
+  const expenseMap = new Map(existingExpenses.map((e) => [e.id, e]));
+  const incomeMap = new Map(existingIncome.map((i) => [i.id, i]));
 
   let pages_new = 0;
   let pages_updated = 0;
@@ -657,6 +709,42 @@ export async function previewFullZipBackupImport(
     else if ((evt.updated_at || '') > (cur.updated_at || '')) events_updated += 1;
   }
 
+  let money_budgets_new = 0;
+  let money_budgets_updated = 0;
+  for (const b of manifest.money_budgets || []) {
+    if (!b?.week_start) continue;
+    const cur = budgetMap.get(b.week_start);
+    if (!cur) money_budgets_new += 1;
+    else if ((b.updated_at || '') > (cur.updated_at || '')) money_budgets_updated += 1;
+  }
+
+  let money_categories_new = 0;
+  let money_categories_updated = 0;
+  for (const c of manifest.money_categories || []) {
+    if (!c?.id) continue;
+    const cur = categoryMap.get(c.id);
+    if (!cur) money_categories_new += 1;
+    else if ((c.updated_at || '') > (cur.updated_at || '')) money_categories_updated += 1;
+  }
+
+  let money_expenses_new = 0;
+  let money_expenses_updated = 0;
+  for (const e of manifest.money_expenses || []) {
+    if (!e?.id) continue;
+    const cur = expenseMap.get(e.id);
+    if (!cur) money_expenses_new += 1;
+    else if ((e.updated_at || '') > (cur.updated_at || '')) money_expenses_updated += 1;
+  }
+
+  let money_income_new = 0;
+  let money_income_updated = 0;
+  for (const i of manifest.money_income || []) {
+    if (!i?.id) continue;
+    const cur = incomeMap.get(i.id);
+    if (!cur) money_income_new += 1;
+    else if ((i.updated_at || '') > (cur.updated_at || '')) money_income_updated += 1;
+  }
+
   const theme =
     manifest.theme === 'light' || manifest.theme === 'dark' ? manifest.theme : null;
 
@@ -683,6 +771,14 @@ export async function previewFullZipBackupImport(
     events_new,
     events_updated,
     events_media_count,
+    money_budgets_new,
+    money_budgets_updated,
+    money_categories_new,
+    money_categories_updated,
+    money_expenses_new,
+    money_expenses_updated,
+    money_income_new,
+    money_income_updated,
     media_files_count,
     media_bytes,
     missing_media_count,
@@ -707,6 +803,10 @@ export async function confirmFullZipBackupImport(
   let merged_features = 0;
   let merged_feature_entries = 0;
   let merged_events = 0;
+  let merged_money_budgets = 0;
+  let merged_money_categories = 0;
+  let merged_money_expenses = 0;
+  let merged_money_income = 0;
   let restored_media_files = 0;
   let missing_media_count = 0;
 
@@ -756,6 +856,10 @@ export async function confirmFullZipBackupImport(
       'custom_features',
       'custom_feature_entries',
       'events',
+      'money_budgets',
+      'money_categories',
+      'money_expenses',
+      'money_income',
     ],
     'readwrite',
   );
@@ -768,6 +872,10 @@ export async function confirmFullZipBackupImport(
   const featStore = tx.objectStore('custom_features');
   const entryStore = tx.objectStore('custom_feature_entries');
   const eventStore = tx.objectStore('events');
+  const moneyBudgetStore = tx.objectStore('money_budgets');
+  const moneyCategoryStore = tx.objectStore('money_categories');
+  const moneyExpenseStore = tx.objectStore('money_expenses');
+  const moneyIncomeStore = tx.objectStore('money_income');
 
   for (const p of manifest.pages) {
     const cur = await pageStore.get(p.id);
@@ -1000,6 +1108,72 @@ export async function confirmFullZipBackupImport(
     merged_events += 1;
   }
 
+  for (const b of manifest.money_budgets || []) {
+    if (!b?.week_start) continue;
+    const cur = await moneyBudgetStore.get(b.week_start);
+    const shouldWrite = !cur || (b.updated_at || '') > (cur.updated_at || '');
+    if (shouldWrite) {
+      await moneyBudgetStore.put({
+        week_start: b.week_start,
+        amount_ar: Math.round(Number(b.amount_ar || 0)),
+        created_at: b.created_at || cur?.created_at || ts,
+        updated_at: b.updated_at || ts,
+      });
+      merged_money_budgets += 1;
+    }
+  }
+
+  for (const c of manifest.money_categories || []) {
+    if (!c?.id) continue;
+    const cur = await moneyCategoryStore.get(c.id);
+    const shouldWrite = !cur || (c.updated_at || '') > (cur.updated_at || '');
+    if (shouldWrite) {
+      await moneyCategoryStore.put({
+        id: c.id,
+        name: c.name || 'Choix',
+        is_hidden: c.is_hidden ? 1 : 0,
+        created_at: c.created_at || cur?.created_at || ts,
+        updated_at: c.updated_at || ts,
+      });
+      merged_money_categories += 1;
+    }
+  }
+
+  for (const e of manifest.money_expenses || []) {
+    if (!e?.id) continue;
+    const cur = await moneyExpenseStore.get(e.id);
+    const shouldWrite = !cur || (e.updated_at || '') > (cur.updated_at || '');
+    if (shouldWrite) {
+      await moneyExpenseStore.put({
+        id: e.id,
+        amount_ar: Math.round(Number(e.amount_ar || 0)),
+        date: e.date,
+        category_id: e.category_id,
+        note: e.note || '',
+        created_at: e.created_at || cur?.created_at || ts,
+        updated_at: e.updated_at || ts,
+      });
+      merged_money_expenses += 1;
+    }
+  }
+
+  for (const i of manifest.money_income || []) {
+    if (!i?.id) continue;
+    const cur = await moneyIncomeStore.get(i.id);
+    const shouldWrite = !cur || (i.updated_at || '') > (cur.updated_at || '');
+    if (shouldWrite) {
+      await moneyIncomeStore.put({
+        id: i.id,
+        amount_ar: Math.round(Number(i.amount_ar || 0)),
+        date: i.date,
+        description: i.description || '',
+        created_at: i.created_at || cur?.created_at || ts,
+        updated_at: i.updated_at || ts,
+      });
+      merged_money_income += 1;
+    }
+  }
+
   await tx.done;
 
   let theme_restored: 'light' | 'dark' | null = null;
@@ -1024,6 +1198,10 @@ export async function confirmFullZipBackupImport(
     merged_features,
     merged_feature_entries,
     merged_events,
+    merged_money_budgets,
+    merged_money_categories,
+    merged_money_expenses,
+    merged_money_income,
     restored_media_files,
     missing_media_count,
     theme_restored,

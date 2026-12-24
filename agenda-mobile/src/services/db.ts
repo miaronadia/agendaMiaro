@@ -10,6 +10,10 @@ import type {
   AgendaSettings,
   AgendaStoryItem,
   AgendaWeeklyReview,
+  MoneyCategory,
+  MoneyExpense,
+  MoneyIncome,
+  MoneyWeeklyBudget,
 } from '../types/agenda';
 
 interface AgendaDBSchema extends DBSchema {
@@ -62,10 +66,29 @@ interface AgendaDBSchema extends DBSchema {
     value: AgendaEvent;
     indexes: { 'by-date': string; 'by-archived': number };
   };
+  money_budgets: {
+    key: string; // week_start (lundi YYYY-MM-DD)
+    value: MoneyWeeklyBudget;
+  };
+  money_categories: {
+    key: string; // id
+    value: MoneyCategory;
+    indexes: { 'by-hidden': number };
+  };
+  money_expenses: {
+    key: string; // id
+    value: MoneyExpense;
+    indexes: { 'by-date': string; 'by-category': string };
+  };
+  money_income: {
+    key: string; // id
+    value: MoneyIncome;
+    indexes: { 'by-date': string };
+  };
 }
 
 const DB_NAME = 'agenda_miaro_offline_db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 let dbPromise: Promise<IDBPDatabase<AgendaDBSchema>> | null = null;
 
@@ -116,6 +139,22 @@ export function getAgendaDB(): Promise<IDBPDatabase<AgendaDBSchema>> {
           const events = db.createObjectStore('events', { keyPath: 'id' });
           events.createIndex('by-date', 'date');
           events.createIndex('by-archived', 'is_archived');
+        }
+        if (!db.objectStoreNames.contains('money_budgets')) {
+          db.createObjectStore('money_budgets', { keyPath: 'week_start' });
+        }
+        if (!db.objectStoreNames.contains('money_categories')) {
+          const cats = db.createObjectStore('money_categories', { keyPath: 'id' });
+          cats.createIndex('by-hidden', 'is_hidden');
+        }
+        if (!db.objectStoreNames.contains('money_expenses')) {
+          const exps = db.createObjectStore('money_expenses', { keyPath: 'id' });
+          exps.createIndex('by-date', 'date');
+          exps.createIndex('by-category', 'category_id');
+        }
+        if (!db.objectStoreNames.contains('money_income')) {
+          const inc = db.createObjectStore('money_income', { keyPath: 'id' });
+          inc.createIndex('by-date', 'date');
         }
       },
     });

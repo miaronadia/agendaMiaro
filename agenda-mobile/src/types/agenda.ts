@@ -319,6 +319,40 @@ export interface AgendaEvent {
   updated_at: string;
 }
 
+export interface MoneyWeeklyBudget {
+  week_start: string; // YYYY-MM-DD (lundi)
+  amount_ar: number; // entier en Ariary (>= 0)
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MoneyCategory {
+  id: string;
+  name: string;
+  is_hidden: number; // 0 ou 1
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MoneyExpense {
+  id: string;
+  amount_ar: number; // entier en Ariary (> 0)
+  date: string; // YYYY-MM-DD
+  category_id: string;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MoneyIncome {
+  id: string;
+  amount_ar: number; // entier en Ariary (> 0)
+  date: string; // YYYY-MM-DD
+  description: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AgendaCalendarCell {
   date: string;
   day: number;

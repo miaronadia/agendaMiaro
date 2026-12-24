@@ -24,6 +24,7 @@ import {
   Sparkles,
   Sun,
   Upload,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -35,6 +36,7 @@ import { CustomFeaturesSection } from './components/CustomFeaturesSection';
 import { DayStoriesSection } from './components/DayStoriesSection';
 import { EventsSection } from './components/EventsSection';
 import { MalagasyCalendarBadge } from './components/MalagasyCalendarBadge';
+import { MoneySection } from './components/MoneySection';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SearchAndPlanningBar } from './components/SearchAndPlanningBar';
 import { SecurityModal } from './components/SecurityModal';
@@ -128,7 +130,7 @@ import type {
   AnyAgendaPageData,
 } from './types/agenda';
 
-type AgendaSection = 'annual' | 'week' | 'day' | 'events' | 'month_eval' | 'quarter_eval';
+type AgendaSection = 'annual' | 'week' | 'day' | 'events' | 'money' | 'month_eval' | 'quarter_eval';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -861,7 +863,7 @@ export default function App() {
       downloadBlob(stats.blob, stats.filename);
       setWeeklyBackupDue(false);
       setStatusMsg(
-        `Sauvegarde ZIP ${stats.encrypted ? 'chiffrée (AES-256-GCM)' : 'non chiffrée'} créée (${formatBytesFr(stats.zip_bytes)}) : ${stats.pages_count} page(s), ${stats.reminders_count} rappel(s), ${stats.stories_count} story(s), ${stats.features_count} fonctionnalité(s), ${stats.events_count} événement(s), ${stats.media_files_count} média(s) (${formatBytesFr(stats.media_bytes)}).`,
+        `Sauvegarde ZIP ${stats.encrypted ? 'chiffrée (AES-256-GCM)' : 'non chiffrée'} créée (${formatBytesFr(stats.zip_bytes)}) : ${stats.pages_count} page(s), ${stats.reminders_count} rappel(s), ${stats.stories_count} story(s), ${stats.features_count} fonctionnalité(s), ${stats.events_count} événement(s), ${stats.money_expenses_count} dépense(s), ${stats.money_income_count} entrée(s) d'argent, ${stats.media_files_count} média(s) (${formatBytesFr(stats.media_bytes)}).`,
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erreur création sauvegarde ZIP.');
@@ -945,7 +947,7 @@ export default function App() {
         listWeeklyReviews().then(setReviews),
       ]);
       setStatusMsg(
-        `Restauration ZIP réussie : ${res.merged_pages} page(s), ${res.merged_versions} version(s), ${res.merged_reminders} rappel(s), ${res.merged_stories} story(s), ${res.merged_features} fonctionnalité(s), ${res.merged_feature_entries} élément(s), ${res.merged_events} événement(s), ${res.restored_media_files} média(s) restauré(s)${
+        `Restauration ZIP réussie : ${res.merged_pages} page(s), ${res.merged_versions} version(s), ${res.merged_reminders} rappel(s), ${res.merged_stories} story(s), ${res.merged_features} fonctionnalité(s), ${res.merged_feature_entries} élément(s), ${res.merged_events} événement(s), ${res.merged_money_budgets} budget(s), ${res.merged_money_categories} choix, ${res.merged_money_expenses} dépense(s), ${res.merged_money_income} entrée(s) d'argent, ${res.restored_media_files} média(s) restauré(s)${
           res.missing_media_count > 0 ? ` (${res.missing_media_count} média(s) manquant(s))` : ''
         }.`,
       );
@@ -1656,6 +1658,7 @@ export default function App() {
                 { id: 'week', label: 'Semaine (Dimanche)', icon: CalendarIcon },
                 { id: 'day', label: 'Mon quotidien', icon: Clock },
                 { id: 'events', label: 'Événements', icon: CalendarHeart },
+                { id: 'money', label: 'Mon argent', icon: Wallet },
                 { id: 'month_eval', label: 'Éval. mensuelle', icon: Check },
                 { id: 'quarter_eval', label: 'Éval. trimestrielle', icon: Save },
               ] as const
@@ -2344,6 +2347,16 @@ export default function App() {
           </div>
         )}
 
+        {/* MODULE INDÉPENDANT : MON ARGENT (AR) */}
+        {section === 'money' && (
+          <MoneySection
+            todayIso={todayIso}
+            refreshToken={dataRefreshToken}
+            onStatus={(msg) => setStatusMsg(msg)}
+            onError={(msg) => setErrorMsg(msg)}
+          />
+        )}
+
         {/* ÉVALUATION HEBDOMADAIRE LOCALE + ANNEAU SVG + GRAPHIQUE */}
         <div className="agenda-card p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2480,13 +2493,14 @@ export default function App() {
       </main>
 
       {/* Navigation basse mobile flottante & arrondie */}
-      <nav className="fixed bottom-3 left-2.5 right-2.5 z-40 grid grid-cols-6 gap-1 rounded-[28px] border border-pink-100/90 bg-white/95 p-1.5 shadow-[0_14px_36px_-8px_rgba(219,39,119,0.28)] backdrop-blur-xl dark:border-pink-900/40 dark:bg-[#24111C]/95 lg:hidden">
+      <nav className="fixed bottom-3 left-2 right-2 z-40 flex gap-1 overflow-x-auto rounded-[28px] border border-pink-100/90 bg-white/95 p-1.5 shadow-[0_14px_36px_-8px_rgba(219,39,119,0.28)] backdrop-blur-xl dark:border-pink-900/40 dark:bg-[#24111C]/95 lg:hidden">
         {(
           [
             { id: 'annual', label: 'Année', icon: LayoutGrid },
-            { id: 'week', label: 'Semaine', icon: CalendarIcon },
+            { id: 'week', label: 'Sem.', icon: CalendarIcon },
             { id: 'day', label: 'Jour', icon: Clock },
             { id: 'events', label: 'Évén.', icon: CalendarHeart },
+            { id: 'money', label: 'Argent', icon: Wallet },
             { id: 'month_eval', label: 'Mois', icon: Check },
             { id: 'quarter_eval', label: 'Trim.', icon: Save },
           ] as const
@@ -2498,7 +2512,7 @@ export default function App() {
               key={t.id}
               type="button"
               onClick={() => setSection(t.id)}
-              className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[22px] px-1 py-1.5 text-[10px] font-extrabold transition ${
+              className={`flex min-h-[48px] min-w-[46px] flex-1 flex-col items-center justify-center gap-0.5 rounded-[22px] px-1 py-1.5 text-[10px] font-extrabold transition ${
                 active
                   ? 'bg-gradient-to-r from-[#FF639B] to-[#DB2777] text-white shadow-[0_6px_16px_-4px_rgba(219,39,119,0.55)]'
                   : 'text-[#8B6B79] hover:text-[#BE185D] dark:text-pink-200/75 dark:hover:text-pink-100'
@@ -2744,6 +2758,12 @@ export default function App() {
                 Événements : <strong>{zipImportPreview.events_new}</strong> nouveau(x),{' '}
                 <strong>{zipImportPreview.events_updated}</strong> mis à jour (
                 {zipImportPreview.events_media_count} média(s))
+              </p>
+              <p>
+                Mon argent : <strong>{zipImportPreview.money_budgets_new}</strong> budget(s),{' '}
+                <strong>{zipImportPreview.money_categories_new}</strong> choix,{' '}
+                <strong>{zipImportPreview.money_expenses_new}</strong> dépense(s),{' '}
+                <strong>{zipImportPreview.money_income_new}</strong> entrée(s) d&apos;argent
               </p>
               <p className="mt-2 rounded-2xl border border-pink-200 bg-pink-50 px-3 py-2 text-[11px] font-semibold text-[#831843] dark:border-pink-800 dark:bg-pink-950/60 dark:text-pink-200">
                 📦 Fichiers médias inclus : <strong>{zipImportPreview.media_files_count}</strong> (
