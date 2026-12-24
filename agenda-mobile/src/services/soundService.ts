@@ -37,6 +37,51 @@ export type ResolvedSound =
 
 let sharedAudioCtx: AudioContext | null = null;
 let activePreviewStop: (() => void) | null = null;
+let activeAlarmStop: (() => void) | null = null;
+let alarmGeneration = 0;
+
+export interface PlaySoundHandle {
+  stop: () => void;
+  ended: Promise<void>;
+  durationMs: number;
+  played: boolean;
+}
+
+function stopVibration(): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(0);
+    }
+  } catch {
+    // ignorer si bloqué
+  }
+}
+
+function pulseVibration(): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([300, 150, 300]);
+    }
+  } catch {
+    // ignorer si bloqué
+  }
+}
+
+export function stopAllAlarmSounds(): void {
+  alarmGeneration += 1;
+  if (activeAlarmStop) {
+    const fn = activeAlarmStop;
+    activeAlarmStop = null;
+    fn();
+  }
+  stopActiveAudioPreview();
+  stopVibration();
+}
+
+export function resetAudioContextForTests(): void {
+  stopAllAlarmSounds();
+  sharedAudioCtx = null;
+}
 
 function getAudioConstructor(): typeof AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -222,7 +267,7 @@ function scheduleTone(
   duration: number,
   type: OscillatorType = 'sine',
   peak = 0.6,
-) {
+): OscillatorNode {
   const t0 = ctx.currentTime + startOffset;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -235,23 +280,29 @@ function scheduleTone(
   gain.connect(master);
   osc.start(t0);
   osc.stop(t0 + duration + 0.02);
+  return osc;
 }
 
 export async function playBuiltinSoundOnce(
   soundId: BuiltinSoundId,
   volume = 0.8,
-): Promise<{ played: boolean; durationMs: number }> {
+  isCancelled?: () => boolean,
+): Promise<PlaySoundHandle> {
+  const noopEnded = Promise.resolve();
+  if (isCancelled?.()) {
+    return { stop: () => {}, ended: noopEnded, durationMs: 1200, played: false };
+  }
   const ctx = getOrCreateAudioContext();
-  if (!ctx) return { played: false, durationMs: 1200 };
+  if (!ctx) return { stop: () => {}, ended: noopEnded, durationMs: 1200, played: false };
   if (ctx.state === 'suspended') {
     try {
       await ctx.resume();
     } catch {
-      return { played: false, durationMs: 1200 };
+      return { stop: () => {}, ended: noopEnded, durationMs: 1200, played: false };
     }
   }
-  if (ctx.state !== 'running') {
-    return { played: false, durationMs: 1200 };
+  if (isCancelled?.() || ctx.state !== 'running') {
+    return { stop: () => {}, ended: noopEnded, durationMs: 1200, played: false };
   }
 
   const vol = Math.min(1, Math.max(0.02, volume));
@@ -259,107 +310,266 @@ export async function playBuiltinSoundOnce(
   master.gain.setValueAtTime(vol, ctx.currentTime);
   master.connect(ctx.destination);
 
+  const oscs: OscillatorNode[] = [];
+  let durationMs = 1200;
+
   switch (soundId) {
     case 'bell': {
-      scheduleTone(ctx, master, 880, 0, 1.15, 'sine', 0.65);
-      scheduleTone(ctx, master, 1318.51, 0, 0.8, 'triangle', 0.25);
-      scheduleTone(ctx, master, 880, 0.45, 0.9, 'sine', 0.45);
-      return { played: true, durationMs: 1350 };
+      oscs.push(scheduleTone(ctx, master, 880, 0, 1.15, 'sine', 0.65));
+      oscs.push(scheduleTone(ctx, master, 1318.51, 0, 0.8, 'triangle', 0.25));
+      oscs.push(scheduleTone(ctx, master, 880, 0.45, 0.9, 'sine', 0.45));
+      durationMs = 1350;
+      break;
     }
     case 'soft_beep': {
-      scheduleTone(ctx, master, 587.33, 0, 0.22, 'sine', 0.45);
-      scheduleTone(ctx, master, 783.99, 0.26, 0.35, 'sine', 0.5);
-      return { played: true, durationMs: 850 };
+      oscs.push(scheduleTone(ctx, master, 587.33, 0, 0.22, 'sine', 0.45));
+      oscs.push(scheduleTone(ctx, master, 783.99, 0.26, 0.35, 'sine', 0.5));
+      durationMs = 850;
+      break;
     }
     case 'alarm': {
-      scheduleTone(ctx, master, 880, 0, 0.18, 'triangle', 0.7);
-      scheduleTone(ctx, master, 659.25, 0.2, 0.18, 'triangle', 0.7);
-      scheduleTone(ctx, master, 880, 0.42, 0.18, 'triangle', 0.7);
-      scheduleTone(ctx, master, 659.25, 0.64, 0.22, 'triangle', 0.7);
-      return { played: true, durationMs: 1150 };
+      oscs.push(scheduleTone(ctx, master, 880, 0, 0.18, 'triangle', 0.7));
+      oscs.push(scheduleTone(ctx, master, 659.25, 0.2, 0.18, 'triangle', 0.7));
+      oscs.push(scheduleTone(ctx, master, 880, 0.42, 0.18, 'triangle', 0.7));
+      oscs.push(scheduleTone(ctx, master, 659.25, 0.64, 0.22, 'triangle', 0.7));
+      durationMs = 1150;
+      break;
     }
     case 'chime': {
       const notes = [523.25, 659.25, 783.99, 1046.5];
-      notes.forEach((n, idx) => scheduleTone(ctx, master, n, idx * 0.15, 0.55, 'sine', 0.5));
-      return { played: true, durationMs: 1300 };
+      notes.forEach((n, idx) => oscs.push(scheduleTone(ctx, master, n, idx * 0.15, 0.55, 'sine', 0.5)));
+      durationMs = 1300;
+      break;
     }
     case 'wake_up': {
       [0, 0.16, 0.42, 0.58, 0.84].forEach((offset, i) =>
-        scheduleTone(ctx, master, i % 2 === 0 ? 987.77 : 1174.66, offset, 0.13, 'triangle', 0.7),
+        oscs.push(scheduleTone(ctx, master, i % 2 === 0 ? 987.77 : 1174.66, offset, 0.13, 'triangle', 0.7)),
       );
-      return { played: true, durationMs: 1350 };
+      durationMs = 1350;
+      break;
     }
   }
+
+  let finished = false;
+  let endTimer: ReturnType<typeof setTimeout> | null = null;
+  let resolveEnded: (() => void) | null = null;
+  const ended = new Promise<void>((resolve) => {
+    resolveEnded = resolve;
+  });
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (endTimer) {
+      clearTimeout(endTimer);
+      endTimer = null;
+    }
+    resolveEnded?.();
+  };
+
+  endTimer = setTimeout(finish, durationMs);
+
+  const stop = () => {
+    if (finished) return;
+    for (const osc of oscs) {
+      try {
+        osc.stop();
+      } catch {
+        // déjà arrêté
+      }
+      try {
+        osc.disconnect();
+      } catch {
+        // déjà déconnecté
+      }
+    }
+    try {
+      master.disconnect();
+    } catch {
+      // déjà déconnecté
+    }
+    finish();
+  };
+
+  return { stop, ended, durationMs, played: true };
+}
+
+export async function playBlobOnce(
+  blob: Blob,
+  mimeType: string | undefined,
+  volume = 0.8,
+  fallbackDurationSec?: number | null,
+  isCancelled?: () => boolean,
+): Promise<PlaySoundHandle> {
+  const vol = Math.min(1, Math.max(0, volume));
+  const noopEnded = Promise.resolve();
+  if (isCancelled?.()) {
+    return { stop: () => {}, ended: noopEnded, durationMs: 0, played: false };
+  }
+
+  const playableBlob = !blob.type && mimeType ? new Blob([blob], { type: mimeType }) : blob;
+  const ctx = getOrCreateAudioContext();
+  if (ctx) {
+    try {
+      if (ctx.state === 'suspended') await ctx.resume();
+      if (isCancelled?.()) {
+        return { stop: () => {}, ended: noopEnded, durationMs: 0, played: false };
+      }
+      const buf = await readBlobAsArrayBuffer(playableBlob);
+      if (isCancelled?.()) {
+        return { stop: () => {}, ended: noopEnded, durationMs: 0, played: false };
+      }
+      const decoded = await ctx.decodeAudioData(buf.slice(0));
+      if (isCancelled?.()) {
+        return { stop: () => {}, ended: noopEnded, durationMs: 0, played: false };
+      }
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      source.buffer = decoded;
+      gain.gain.setValueAtTime(vol, ctx.currentTime);
+      source.connect(gain);
+      gain.connect(ctx.destination);
+
+      let finished = false;
+      let resolveEnded: (() => void) | null = null;
+      const ended = new Promise<void>((resolve) => {
+        resolveEnded = resolve;
+      });
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        try {
+          source.disconnect();
+        } catch {
+          // ignorer
+        }
+        try {
+          gain.disconnect();
+        } catch {
+          // ignorer
+        }
+        resolveEnded?.();
+      };
+      source.onended = finish;
+      source.start();
+
+      return {
+        stop: () => {
+          try {
+            source.stop();
+          } catch {
+            // déjà arrêté
+          }
+          finish();
+        },
+        ended,
+        durationMs: Math.max(800, Math.round(decoded.duration * 1000)),
+        played: true,
+      };
+    } catch {
+      // Fallback via HTMLAudioElement
+    }
+  }
+
+  if (typeof Audio !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
+    let objUrl: string | null = null;
+    try {
+      if (isCancelled?.()) {
+        return { stop: () => {}, ended: noopEnded, durationMs: 0, played: false };
+      }
+      objUrl = URL.createObjectURL(playableBlob);
+      const el = new Audio(objUrl);
+      el.volume = vol;
+
+      let finished = false;
+      let resolveEnded: (() => void) | null = null;
+      const ended = new Promise<void>((resolve) => {
+        resolveEnded = resolve;
+      });
+
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        el.onended = null;
+        el.onerror = null;
+        if (objUrl) {
+          URL.revokeObjectURL(objUrl);
+          objUrl = null;
+        }
+        resolveEnded?.();
+      };
+
+      el.onended = cleanup;
+      el.onerror = cleanup;
+
+      await el.play();
+      if (isCancelled?.()) {
+        el.pause();
+        el.currentTime = 0;
+        cleanup();
+        return { stop: () => {}, ended, durationMs: 0, played: false };
+      }
+
+      const estimatedMs =
+        Number.isFinite(el.duration) && el.duration > 0
+          ? Math.round(el.duration * 1000)
+          : Math.max(1200, Math.round((fallbackDurationSec || 2) * 1000));
+
+      return {
+        stop: () => {
+          try {
+            el.pause();
+            el.currentTime = 0;
+          } catch {
+            // ignorer
+          }
+          cleanup();
+        },
+        ended,
+        durationMs: estimatedMs,
+        played: true,
+      };
+    } catch {
+      if (objUrl) {
+        try {
+          URL.revokeObjectURL(objUrl);
+        } catch {
+          // ignorer
+        }
+      }
+    }
+  }
+
+  return { stop: () => {}, ended: noopEnded, durationMs: 0, played: false };
 }
 
 export async function playResolvedSoundOnce(
   resolved: ResolvedSound,
   volume = 0.8,
-): Promise<{ stop: () => void; durationMs: number; played: boolean }> {
+  isCancelled?: () => boolean,
+): Promise<PlaySoundHandle> {
   const vol = Math.min(1, Math.max(0, volume));
 
   if (resolved.kind === 'custom') {
-    const ctx = getOrCreateAudioContext();
-    if (ctx) {
-      try {
-        if (ctx.state === 'suspended') await ctx.resume();
-        const buf = await readBlobAsArrayBuffer(resolved.sound.blob);
-        const decoded = await ctx.decodeAudioData(buf.slice(0));
-        const source = ctx.createBufferSource();
-        const gain = ctx.createGain();
-        source.buffer = decoded;
-        gain.gain.setValueAtTime(vol, ctx.currentTime);
-        source.connect(gain);
-        gain.connect(ctx.destination);
-        source.start();
-        return {
-          stop: () => {
-            try {
-              source.stop();
-            } catch {
-              // déjà arrêté
-            }
-          },
-          durationMs: Math.max(800, Math.round(decoded.duration * 1000)),
-          played: true,
-        };
-      } catch {
-        // Fallback via HTMLAudioElement ou cloche
-      }
-    }
-
-    if (typeof Audio !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
-      try {
-        const objUrl = URL.createObjectURL(resolved.sound.blob);
-        const el = new Audio(objUrl);
-        el.volume = vol;
-        await el.play();
-        return {
-          stop: () => {
-            el.pause();
-            el.currentTime = 0;
-            URL.revokeObjectURL(objUrl);
-          },
-          durationMs: Math.max(1200, Math.round((resolved.sound.duration_sec || 2) * 1000)),
-          played: true,
-        };
-      } catch {
-        // Repli sur Cloche si lecture bloquée ou impossible
-      }
-    }
-
-    const fallbackRes = await playBuiltinSoundOnce(DEFAULT_SOUND_ID, vol);
-    return { stop: () => {}, durationMs: fallbackRes.durationMs, played: fallbackRes.played };
+    const customHandle = await playBlobOnce(
+      resolved.sound.blob,
+      resolved.sound.mime_type,
+      vol,
+      resolved.sound.duration_sec,
+      isCancelled,
+    );
+    if (customHandle.played || isCancelled?.()) return customHandle;
+    return playBuiltinSoundOnce(DEFAULT_SOUND_ID, vol, isCancelled);
   }
 
-  const res = await playBuiltinSoundOnce(resolved.id, vol);
-  return { stop: () => {}, durationMs: res.durationMs, played: res.played };
+  return playBuiltinSoundOnce(resolved.id, vol, isCancelled);
 }
 
 export function stopActiveAudioPreview(): void {
   if (activePreviewStop) {
-    activePreviewStop();
+    const fn = activePreviewStop;
     activePreviewStop = null;
+    fn();
   }
 }
 
@@ -383,8 +593,17 @@ export function startAlarmSoundLoop(params: {
   customSounds: AgendaCustomSound[];
   volume: number;
   maxDurationSec: SoundRepeatMaxSec;
+  voiceBlob?: Blob | null;
+  voiceMimeType?: string;
+  voiceVolume?: number;
+  voiceDurationSec?: number | null;
+  enableVibration?: boolean;
   onAutoStop?: () => void;
 }): { stop: () => void; resolved: ResolvedSound } {
+  // Singleton strict : un seul son/boucle d'alarme actif dans toute l'application
+  stopAllAlarmSounds();
+  const runGen = alarmGeneration;
+
   const resolved = resolveReminderSound(
     params.soundId,
     params.defaultSoundId,
@@ -392,35 +611,95 @@ export function startAlarmSoundLoop(params: {
   );
 
   let stopped = false;
-  let currentClipStop: (() => void) | null = null;
+  let currentRingStop: (() => void) | null = null;
+  let currentVoiceStop: (() => void) | null = null;
   let timerId: ReturnType<typeof setTimeout> | null = null;
   let maxTimerId: ReturnType<typeof setTimeout> | null = null;
+
+  const isCancelled = () => stopped || runGen !== alarmGeneration;
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    if (timerId) clearTimeout(timerId);
-    if (maxTimerId) clearTimeout(maxTimerId);
-    if (currentClipStop) currentClipStop();
+    if (timerId) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (maxTimerId) {
+      clearTimeout(maxTimerId);
+      maxTimerId = null;
+    }
+    if (currentRingStop) {
+      const fn = currentRingStop;
+      currentRingStop = null;
+      fn();
+    }
+    if (currentVoiceStop) {
+      const fn = currentVoiceStop;
+      currentVoiceStop = null;
+      fn();
+    }
+    stopVibration();
+    if (activeAlarmStop === stop) {
+      activeAlarmStop = null;
+    }
   };
+
+  activeAlarmStop = stop;
 
   if (params.maxDurationSec > 0) {
     maxTimerId = setTimeout(() => {
+      if (isCancelled()) return;
       stop();
       params.onAutoStop?.();
     }, params.maxDurationSec * 1000);
   }
 
+  // Joue le vocal en parallèle UNE fois uniquement si un vocal a été choisi
+  if (params.voiceBlob) {
+    void (async () => {
+      const voiceHandle = await playBlobOnce(
+        params.voiceBlob!,
+        params.voiceMimeType,
+        params.voiceVolume ?? params.volume,
+        params.voiceDurationSec,
+        isCancelled,
+      );
+      if (isCancelled()) {
+        voiceHandle.stop();
+        return;
+      }
+      currentVoiceStop = voiceHandle.stop;
+    })();
+  }
+
+  // Boucle stricte : attend la FIN RÉELLE de la lecture avant de rejouer (jamais de superposition)
   const loopTick = async () => {
-    if (stopped) return;
-    const handle = await playResolvedSoundOnce(resolved, params.volume);
-    if (stopped) {
+    if (isCancelled()) return;
+    if (params.enableVibration !== false) {
+      pulseVibration();
+    }
+    const handle = await playResolvedSoundOnce(resolved, params.volume, isCancelled);
+    if (isCancelled()) {
       handle.stop();
       return;
     }
-    currentClipStop = handle.stop;
-    const nextDelayMs = Math.min(12_000, Math.max(1800, handle.durationMs + 700));
-    timerId = setTimeout(loopTick, nextDelayMs);
+    currentRingStop = handle.stop;
+
+    // Si aucun son n'a pu être joué (audio bloqué), attendre prudemment avant de retenter
+    if (!handle.played) {
+      timerId = setTimeout(() => {
+        void loopTick();
+      }, 3000);
+      return;
+    }
+
+    // Attendre la vraie fin du son (ended) avant la répétition suivante
+    await handle.ended;
+    if (isCancelled()) return;
+    timerId = setTimeout(() => {
+      void loopTick();
+    }, 700);
   };
 
   void loopTick();

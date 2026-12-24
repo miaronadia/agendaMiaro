@@ -3,6 +3,7 @@ import type {
   AgendaCustomFeature,
   AgendaCustomFeatureEntry,
   AgendaCustomSound,
+  AgendaEvent,
   AgendaPageRecord,
   AgendaPageVersion,
   AgendaReminder,
@@ -56,10 +57,15 @@ interface AgendaDBSchema extends DBSchema {
     value: AgendaCustomFeatureEntry;
     indexes: { 'by-feature': string; 'by-date': string; 'by-archived': number };
   };
+  events: {
+    key: string; // id
+    value: AgendaEvent;
+    indexes: { 'by-date': string; 'by-archived': number };
+  };
 }
 
 const DB_NAME = 'agenda_miaro_offline_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 let dbPromise: Promise<IDBPDatabase<AgendaDBSchema>> | null = null;
 
@@ -105,6 +111,11 @@ export function getAgendaDB(): Promise<IDBPDatabase<AgendaDBSchema>> {
           entries.createIndex('by-feature', 'feature_id');
           entries.createIndex('by-date', 'date');
           entries.createIndex('by-archived', 'is_archived');
+        }
+        if (!db.objectStoreNames.contains('events')) {
+          const events = db.createObjectStore('events', { keyPath: 'id' });
+          events.createIndex('by-date', 'date');
+          events.createIndex('by-archived', 'is_archived');
         }
       },
     });

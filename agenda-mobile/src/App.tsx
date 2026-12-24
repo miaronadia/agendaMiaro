@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   Calendar as CalendarIcon,
+  CalendarHeart,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -13,7 +14,9 @@ import {
   History,
   LayoutGrid,
   Loader2,
+  Lock,
   Moon,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -30,12 +33,22 @@ import {
 import { AutoResizeTextarea } from './components/AutoResizeTextarea';
 import { CustomFeaturesSection } from './components/CustomFeaturesSection';
 import { DayStoriesSection } from './components/DayStoriesSection';
+import { EventsSection } from './components/EventsSection';
 import { MalagasyCalendarBadge } from './components/MalagasyCalendarBadge';
+import { PinLockOverlay } from './components/PinLockOverlay';
 import { SearchAndPlanningBar } from './components/SearchAndPlanningBar';
+import { SecurityModal } from './components/SecurityModal';
+import { getPasswordStrengthHint } from './services/cryptoService';
 import {
   listArchivedCustomFeatures,
   restoreCustomFeature,
 } from './services/customFeatureStore';
+import {
+  listArchivedEvents,
+  listDueEvents,
+  markEventTriggered,
+  restoreEvent,
+} from './services/eventStore';
 import {
   getMalagasyCycleDay,
   getYearMoonPhasesMap,
@@ -75,8 +88,15 @@ import {
 import { requestPersistentStorage } from './services/db';
 import { generateRemindersIcs } from './services/icsExporter';
 import {
+  applyAppUpdateAndReload,
+  checkForAppUpdate,
+  getCurrentAppVersion,
+  type UpdateCheckResult,
+} from './services/updateService';
+import {
   confirmFullZipBackupImport,
   exportFullZipBackup,
+  isBackupBlobEncrypted,
   previewFullZipBackupImport,
   type AgendaZipImportPreview,
 } from './services/zipBackupService';
@@ -85,6 +105,7 @@ import {
   getAudioPermissionStatus,
   resolveReminderSound,
   startAlarmSoundLoop,
+  stopAllAlarmSounds,
   unlockAudio,
   type AudioPermissionStatus,
 } from './services/soundService';
@@ -93,6 +114,7 @@ import type {
   AgendaCustomFeature,
   AgendaCustomSound,
   AgendaDayData,
+  AgendaEvent,
   AgendaImportPreview,
   AgendaMonthEvalData,
   AgendaPageRecord,
@@ -106,7 +128,7 @@ import type {
   AnyAgendaPageData,
 } from './types/agenda';
 
-type AgendaSection = 'annual' | 'week' | 'day' | 'month_eval' | 'quarter_eval';
+type AgendaSection = 'annual' | 'week' | 'day' | 'events' | 'month_eval' | 'quarter_eval';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -273,6 +295,7 @@ export default function App() {
   const [missedReminders, setMissedReminders] = useState<AgendaReminder[]>([]);
   const [nextReminder, setNextReminder] = useState<AgendaReminder | null>(null);
   const [activeAlarms, setActiveAlarms] = useState<ActiveAlarmItem[]>([]);
+  const [activeEventAlarms, setActiveEventAlarms] = useState<AgendaEvent[]>([]);
   const [alarmSoundPlaying, setAlarmSoundPlaying] = useState(false);
   const [customSounds, setCustomSounds] = useState<AgendaCustomSound[]>([]);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
@@ -282,7 +305,9 @@ export default function App() {
     getAudioPermissionStatus(),
   );
   const triggeredOccurrencesRef = useRef<Set<string>>(new Set());
+  const stoppedOccurrencesRef = useRef<Set<string>>(new Set());
   const missedNotifiedRef = useRef<Set<string>>(new Set());
+  const activeNotificationsRef = useRef<Notification[]>([]);
   const activeAlarmStopRef = useRef<(() => void) | null>(null);
   const checkingRemindersRef = useRef<boolean>(false);
   const settingsRef = useRef<AgendaSettings | null>(null);
@@ -327,6 +352,7 @@ export default function App() {
     reminders: AgendaReminder[];
     sounds: AgendaCustomSound[];
     features: AgendaCustomFeature[];
+    events: AgendaEvent[];
   } | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
@@ -334,6 +360,22 @@ export default function App() {
   const [zipImportPreview, setZipImportPreview] = useState<AgendaZipImportPreview | null>(null);
   const [zipBusyLabel, setZipBusyLabel] = useState<string | null>(null);
   const [dataRefreshToken, setDataRefreshToken] = useState<number>(0);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const currentAppVersion = useMemo(() => getCurrentAppVersion(), []);
+
+  // Confidentialité : Verrouillage PIN & chiffrement ZIP
+  const [showSecurityModal, setShowSecurityModal] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const hiddenAtMsRef = useRef<number | null>(null);
+  const [showZipExportModal, setShowZipExportModal] = useState(false);
+  const [zipExportPassword, setZipExportPassword] = useState('');
+  const [zipExportPasswordConfirm, setZipExportPasswordConfirm] = useState('');
+  const [zipExportUnencrypted, setZipExportUnencrypted] = useState(false);
+  const [zipExportError, setZipExportError] = useState<string | null>(null);
+  const [pendingEncryptedZipFile, setPendingEncryptedZipFile] = useState<File | null>(null);
+  const [zipDecryptPassword, setZipDecryptPassword] = useState('');
+  const [zipDecryptError, setZipDecryptError] = useState<string | null>(null);
 
   const autoSaveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const secondDay = useMemo(() => addDaysIso(selectedDay, 1), [selectedDay]);
@@ -399,19 +441,53 @@ export default function App() {
     return { done, total, percent };
   }, [dayPageA]);
 
+  const closeAllActiveNotifications = useCallback(async () => {
+    for (const n of activeNotificationsRef.current) {
+      try {
+        n.close();
+      } catch {
+        // ignorer
+      }
+    }
+    activeNotificationsRef.current = [];
+    try {
+      const reg = await navigator.serviceWorker?.ready;
+      if (reg?.getNotifications) {
+        const list = await reg.getNotifications();
+        for (const n of list) {
+          try {
+            n.close();
+          } catch {
+            // ignorer
+          }
+        }
+      }
+    } catch {
+      // ignorer
+    }
+  }, []);
+
   const showBrowserNotification = useCallback(async (title: string, body: string, tag: string) => {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     try {
       const reg = await navigator.serviceWorker?.ready;
       if (reg?.showNotification) {
+        // silent: true empêche le son système de se superposer au son choisi par l'application
         await reg.showNotification(title, {
           body,
           tag,
           icon: `${import.meta.env.BASE_URL}icons/icon-192.png`,
           requireInteraction: true,
-        });
+          silent: true,
+        } as NotificationOptions);
       } else {
-        new Notification(title, { body, tag, requireInteraction: true });
+        const notif = new Notification(title, {
+          body,
+          tag,
+          requireInteraction: true,
+          silent: true,
+        });
+        activeNotificationsRef.current.push(notif);
       }
     } catch {
       // ignorer
@@ -453,7 +529,12 @@ export default function App() {
 
       for (const rem of res.due_now) {
         const occKey = `${rem.uid}|${rem.remind_at || 'now'}`;
-        if (triggeredOccurrencesRef.current.has(occKey)) continue;
+        if (
+          triggeredOccurrencesRef.current.has(occKey) ||
+          stoppedOccurrencesRef.current.has(occKey)
+        ) {
+          continue;
+        }
         triggeredOccurrencesRef.current.add(occKey);
 
         const resolved = resolveReminderSound(
@@ -484,6 +565,49 @@ export default function App() {
           defaultSoundId: curSettings?.default_sound_id,
           customSounds: curSounds,
           volume: curSettings?.sound_volume ?? 0.8,
+          maxDurationSec: curSettings?.sound_repeat_max_sec ?? 0,
+          onAutoStop: () => setAlarmSoundPlaying(false),
+        });
+        activeAlarmStopRef.current = loop.stop;
+        setAlarmSoundPlaying(true);
+        setAudioStatus(getAudioPermissionStatus());
+      }
+
+      // Vérifier également les alertes et alarmes du module indépendant « Événements »
+      const evtRes = await listDueEvents(new Date());
+      const newDueEvents: AgendaEvent[] = [];
+      for (const evt of evtRes.due_now) {
+        const occKey = `evt:${evt.id}|${evt.date}T${evt.time}`;
+        if (
+          triggeredOccurrencesRef.current.has(occKey) ||
+          stoppedOccurrencesRef.current.has(occKey)
+        ) {
+          continue;
+        }
+        triggeredOccurrencesRef.current.add(occKey);
+        newDueEvents.push(evt);
+        await showBrowserNotification(
+          evt.type === 'alarm' ? 'Alarme Événement — Agenda MIARO' : 'Alerte Événement — Agenda MIARO',
+          evt.title,
+          `evt-${evt.id}-${evt.date}-${evt.time}`,
+        );
+      }
+      if (newDueEvents.length > 0) {
+        setActiveEventAlarms((prev) => {
+          const seen = new Set(prev.map((e) => e.id));
+          return [...prev, ...newDueEvents.filter((e) => !seen.has(e.id))];
+        });
+        const latestEvt = newDueEvents[newDueEvents.length - 1];
+        if (activeAlarmStopRef.current) activeAlarmStopRef.current();
+        const loop = startAlarmSoundLoop({
+          soundId: latestEvt.sound_id,
+          defaultSoundId: curSettings?.default_sound_id,
+          customSounds: curSounds,
+          volume: latestEvt.ringtone_volume ?? curSettings?.sound_volume ?? 0.8,
+          voiceBlob: latestEvt.voice_blob ?? null,
+          voiceMimeType: latestEvt.voice_mime_type,
+          voiceVolume: latestEvt.voice_volume ?? 1,
+          voiceDurationSec: latestEvt.voice_duration_sec ?? null,
           maxDurationSec: curSettings?.sound_repeat_max_sec ?? 0,
           onAutoStop: () => setAlarmSoundPlaying(false),
         });
@@ -538,6 +662,9 @@ export default function App() {
         settingsRef.current = s;
         customSoundsRef.current = sounds;
         setSettings(s);
+        if (s.pin_enabled && s.pin_hash && s.pin_salt) {
+          setIsLocked(true);
+        }
         setCustomSounds(sounds);
         setOwnerDraft(s.owner_name || '');
         // Aujourd'hui par défaut (date locale), sans avancer ni reculer
@@ -574,7 +701,25 @@ export default function App() {
     }, 1000);
 
     const onVisibilityOrFocus = () => {
+      const curSettings = settingsRef.current;
+      const pinOn = Boolean(
+        curSettings?.pin_enabled && curSettings.pin_hash && curSettings.pin_salt,
+      );
+      if (document.visibilityState === 'hidden') {
+        hiddenAtMsRef.current = Date.now();
+        return;
+      }
       if (document.visibilityState === 'visible') {
+        if (pinOn && hiddenAtMsRef.current !== null) {
+          const autoLockSec = curSettings?.pin_auto_lock_sec ?? 0;
+          if (
+            autoLockSec === 0 ||
+            (autoLockSec > 0 && Date.now() - hiddenAtMsRef.current >= autoLockSec * 1000)
+          ) {
+            setIsLocked(true);
+          }
+          hiddenAtMsRef.current = null;
+        }
         syncLocalDayRollover();
         void refreshReminders();
       }
@@ -587,7 +732,8 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       window.removeEventListener('focus', onVisibilityOrFocus);
       clearInterval(tickId);
-      if (activeAlarmStopRef.current) activeAlarmStopRef.current();
+      stopAllAlarmSounds();
+      activeAlarmStopRef.current = null;
     };
   }, [refreshReminders, syncLocalDayRollover]);
 
@@ -654,6 +800,22 @@ export default function App() {
     setSearchRefreshToken((t) => t + 1);
   };
 
+  const handleCheckUpdate = async () => {
+    setErrorMsg(null);
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForAppUpdate(import.meta.env.BASE_URL);
+      setUpdateResult(result);
+      if (result.status === 'up_to_date') {
+        setStatusMsg(result.message);
+      } else if (result.status === 'offline' || result.status === 'error') {
+        setErrorMsg(result.message);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   const handleInstallPwa = async () => {
     if (installPrompt) {
       await installPrompt.prompt();
@@ -667,34 +829,90 @@ export default function App() {
     }
   };
 
-  const handleExportZip = async () => {
+  const handleOpenZipExportModal = () => {
+    setZipExportError(null);
+    setZipExportPassword('');
+    setZipExportPasswordConfirm('');
+    setZipExportUnencrypted(false);
+    setShowZipExportModal(true);
+  };
+
+  const handleConfirmZipExport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setZipExportError(null);
     setErrorMsg(null);
+    if (!zipExportUnencrypted) {
+      if (zipExportPassword.length < 4) {
+        setZipExportError('Choisis un mot de passe d’au moins 4 caractères (8+ recommandé).');
+        return;
+      }
+      if (zipExportPassword !== zipExportPasswordConfirm) {
+        setZipExportError('Les deux mots de passe ne correspondent pas.');
+        return;
+      }
+    }
+    setShowZipExportModal(false);
     setZipBusyLabel('Préparation ZIP...');
     try {
-      const stats = await exportFullZipBackup((msg) => setZipBusyLabel(msg));
+      const stats = await exportFullZipBackup(
+        (msg) => setZipBusyLabel(msg),
+        zipExportUnencrypted ? undefined : { password: zipExportPassword },
+      );
       downloadBlob(stats.blob, stats.filename);
       setWeeklyBackupDue(false);
       setStatusMsg(
-        `Sauvegarde ZIP complète créée (${formatBytesFr(stats.zip_bytes)}) : ${stats.pages_count} page(s), ${stats.reminders_count} rappel(s), ${stats.stories_count} story(s), ${stats.features_count} fonctionnalité(s), ${stats.media_files_count} média(s) (${formatBytesFr(stats.media_bytes)}).`,
+        `Sauvegarde ZIP ${stats.encrypted ? 'chiffrée (AES-256-GCM)' : 'non chiffrée'} créée (${formatBytesFr(stats.zip_bytes)}) : ${stats.pages_count} page(s), ${stats.reminders_count} rappel(s), ${stats.stories_count} story(s), ${stats.features_count} fonctionnalité(s), ${stats.events_count} événement(s), ${stats.media_files_count} média(s) (${formatBytesFr(stats.media_bytes)}).`,
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erreur création sauvegarde ZIP.');
     } finally {
       setZipBusyLabel(null);
+      setZipExportPassword('');
+      setZipExportPasswordConfirm('');
     }
   };
+
+  const handleExportZip = handleOpenZipExportModal;
 
   const handlePickZipImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setErrorMsg(null);
-    setZipBusyLabel('Analyse du ZIP...');
+    setZipBusyLabel('Analyse du fichier...');
     try {
+      const isEnc = await isBackupBlobEncrypted(file);
+      if (isEnc) {
+        setPendingEncryptedZipFile(file);
+        setZipDecryptPassword('');
+        setZipDecryptError(null);
+        return;
+      }
       const prev = await previewFullZipBackupImport(file);
       setZipImportPreview(prev);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erreur lecture archive ZIP.');
+    } finally {
+      setZipBusyLabel(null);
+    }
+  };
+
+  const handleDecryptAndPreviewZip = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingEncryptedZipFile) return;
+    setZipDecryptError(null);
+    setZipBusyLabel('Déchiffrement...');
+    try {
+      const prev = await previewFullZipBackupImport(pendingEncryptedZipFile, {
+        password: zipDecryptPassword,
+      });
+      setPendingEncryptedZipFile(null);
+      setZipDecryptPassword('');
+      setZipImportPreview(prev);
+    } catch (err) {
+      setZipDecryptError(
+        err instanceof Error ? err.message : 'Mot de passe incorrect ou archive corrompue.',
+      );
     } finally {
       setZipBusyLabel(null);
     }
@@ -727,7 +945,7 @@ export default function App() {
         listWeeklyReviews().then(setReviews),
       ]);
       setStatusMsg(
-        `Restauration ZIP réussie : ${res.merged_pages} page(s), ${res.merged_versions} version(s), ${res.merged_reminders} rappel(s), ${res.merged_stories} story(s), ${res.merged_features} fonctionnalité(s), ${res.merged_feature_entries} élément(s), ${res.restored_media_files} média(s) restauré(s)${
+        `Restauration ZIP réussie : ${res.merged_pages} page(s), ${res.merged_versions} version(s), ${res.merged_reminders} rappel(s), ${res.merged_stories} story(s), ${res.merged_features} fonctionnalité(s), ${res.merged_feature_entries} élément(s), ${res.merged_events} événement(s), ${res.restored_media_files} média(s) restauré(s)${
           res.missing_media_count > 0 ? ` (${res.missing_media_count} média(s) manquant(s))` : ''
         }.`,
       );
@@ -860,18 +1078,39 @@ export default function App() {
   };
 
   const handleStopAlarms = async () => {
+    stopAllAlarmSounds();
     if (activeAlarmStopRef.current) {
       activeAlarmStopRef.current();
       activeAlarmStopRef.current = null;
     }
     setAlarmSoundPlaying(false);
     const toStop = [...activeAlarms];
+    const eventsToStop = [...activeEventAlarms];
+    // Marquer immédiatement les occurrences comme arrêtées pour éviter toute reprise pendant l'écriture DB
+    for (const item of toStop) {
+      const occKey = `${item.reminder.uid}|${item.reminder.remind_at || 'now'}`;
+      stoppedOccurrencesRef.current.add(occKey);
+      triggeredOccurrencesRef.current.add(occKey);
+    }
+    for (const evt of eventsToStop) {
+      const occKey = `evt:${evt.id}|${evt.date}T${evt.time}`;
+      stoppedOccurrencesRef.current.add(occKey);
+      triggeredOccurrencesRef.current.add(occKey);
+    }
     setActiveAlarms([]);
+    setActiveEventAlarms([]);
+    await closeAllActiveNotifications();
     for (const item of toStop) {
       await updateReminderStatus(item.reminder.uid, {
         is_completed: item.reminder.recurrence === 'none',
         mark_triggered: true,
       });
+    }
+    for (const evt of eventsToStop) {
+      await markEventTriggered(evt.id, true);
+    }
+    if (eventsToStop.length > 0) {
+      setDataRefreshToken((t) => t + 1);
     }
     await refreshReminders();
   };
@@ -1253,7 +1492,7 @@ export default function App() {
       <input
         ref={zipInputRef}
         type="file"
-        accept="application/zip,.zip"
+        accept="application/zip,.zip,.enc,application/octet-stream"
         onChange={handlePickZipImport}
         className="hidden"
       />
@@ -1266,6 +1505,9 @@ export default function App() {
               <span className="text-base font-extrabold tracking-tight text-[#831843] dark:text-pink-200">
                 Agenda MIARO {year}
               </span>
+              <span className="rounded-full bg-pink-100/90 px-2 py-0.5 text-[10px] font-extrabold text-[#9D174D] dark:bg-pink-950/70 dark:text-pink-200">
+                v{currentAppVersion}
+              </span>
               <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-50/90 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 border border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-800/50">
                 <ShieldCheck className="h-3 w-3" />
                 {storagePersisted ? 'Stockage protégé' : '100% Hors ligne'}
@@ -1273,6 +1515,25 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowSecurityModal(true)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-pink-200/80 bg-white/90 px-3 py-1.5 text-xs font-bold text-[#6E2346] shadow-sm hover:bg-pink-50 dark:border-pink-800/50 dark:bg-[#2C1623] dark:text-pink-100"
+                title="Code PIN et confidentialité"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                {settings?.pin_enabled ? 'PIN actif' : 'PIN'}
+              </button>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={handleCheckUpdate}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-pink-200/80 bg-white/90 px-3 py-1.5 text-xs font-bold text-[#6E2346] shadow-sm hover:bg-pink-50 disabled:opacity-60 dark:border-pink-800/50 dark:bg-[#2C1623] dark:text-pink-100"
+                title="Vérifier s'il existe une nouvelle version sans perte de données"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                {checkingUpdate ? 'Vérif...' : 'Mettre à jour'}
+              </button>
               <button
                 type="button"
                 onClick={handleInstallPwa}
@@ -1373,11 +1634,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={async () => {
-                  const [base, features] = await Promise.all([
+                  const [base, features, events] = await Promise.all([
                     listArchivedItems(),
                     listArchivedCustomFeatures(),
+                    listArchivedEvents(),
                   ]);
-                  setArchivesModal({ ...base, features });
+                  setArchivesModal({ ...base, features, events });
                 }}
                 className="inline-flex min-h-[38px] items-center gap-1 rounded-full border border-pink-200/80 bg-white/90 px-3 py-1 font-bold text-[#6E2346] dark:border-pink-800/50 dark:bg-[#2C1623] dark:text-pink-100"
               >
@@ -1393,6 +1655,7 @@ export default function App() {
                 { id: 'annual', label: 'Calendrier annuel', icon: LayoutGrid },
                 { id: 'week', label: 'Semaine (Dimanche)', icon: CalendarIcon },
                 { id: 'day', label: 'Mon quotidien', icon: Clock },
+                { id: 'events', label: 'Événements', icon: CalendarHeart },
                 { id: 'month_eval', label: 'Éval. mensuelle', icon: Check },
                 { id: 'quarter_eval', label: 'Éval. trimestrielle', icon: Save },
               ] as const
@@ -1459,6 +1722,30 @@ export default function App() {
             </div>
           </div>
         </section>
+
+        {updateResult?.status === 'update_available' && (
+          <div className="agenda-card flex flex-wrap items-center justify-between gap-2 border-indigo-200/90 bg-indigo-50/95 px-4 py-3 text-xs text-indigo-950 dark:border-indigo-800/60 dark:bg-indigo-950/60 dark:text-indigo-100">
+            <span>
+              <strong>{updateResult.message}</strong>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setUpdateResult(null)}
+                className="min-h-[36px] rounded-full border border-indigo-200 bg-white px-3 py-1 font-bold text-indigo-800"
+              >
+                Plus tard
+              </button>
+              <button
+                type="button"
+                onClick={() => void applyAppUpdateAndReload()}
+                className="min-h-[36px] rounded-full bg-indigo-600 px-4 py-1 font-bold text-white shadow-sm hover:bg-indigo-700"
+              >
+                Recharger maintenant
+              </button>
+            </div>
+          </div>
+        )}
 
         {showInstallHint && (
           <div className="agenda-card flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-[#6E2346] dark:text-pink-100">
@@ -1544,6 +1831,32 @@ export default function App() {
               >
                 {pdfGenerating ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
                 Télécharger PDF
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* BANNIÈRE D'ALARME / ALERTE ÉVÉNEMENT ACTIVE */}
+        {activeEventAlarms.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-[24px] bg-gradient-to-r from-[#BE185D] via-[#DB2777] to-[#9D174D] p-4 sm:p-5 text-white shadow-[0_18px_40px_-10px_rgba(190,24,93,0.55)] space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-base font-extrabold">
+                  Événement à l&apos;heure ! ({activeEventAlarms.length})
+                </p>
+                <p className="text-xs text-pink-100">
+                  {activeEventAlarms.map((e) => e.title).join(' • ')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleStopAlarms}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-white px-5 py-2 text-xs font-extrabold text-[#BE185D] shadow-md hover:bg-pink-50"
+              >
+                Arrêter
               </button>
             </div>
           </div>
@@ -1952,6 +2265,19 @@ export default function App() {
           );
         })()}
 
+        {/* MODULE INDÉPENDANT : ÉVÉNEMENTS */}
+        {section === 'events' && (
+          <EventsSection
+            todayIso={todayIso}
+            defaultSoundId={settings?.default_sound_id || 'bell'}
+            customSounds={customSounds}
+            refreshToken={dataRefreshToken}
+            onEventsChanged={refreshReminders}
+            onStatus={(msg) => setStatusMsg(msg)}
+            onError={(msg) => setErrorMsg(msg)}
+          />
+        )}
+
         {/* 5. ÉVALUATION TRIMESTRIELLE T1-T4 */}
         {section === 'quarter_eval' && quarterEvalPage && (
           <div className="agenda-card p-4 sm:p-5 space-y-4">
@@ -2154,13 +2480,14 @@ export default function App() {
       </main>
 
       {/* Navigation basse mobile flottante & arrondie */}
-      <nav className="fixed bottom-3 left-3 right-3 z-40 grid grid-cols-5 gap-1 rounded-[28px] border border-pink-100/90 bg-white/95 p-1.5 shadow-[0_14px_36px_-8px_rgba(219,39,119,0.28)] backdrop-blur-xl dark:border-pink-900/40 dark:bg-[#24111C]/95 lg:hidden">
+      <nav className="fixed bottom-3 left-2.5 right-2.5 z-40 grid grid-cols-6 gap-1 rounded-[28px] border border-pink-100/90 bg-white/95 p-1.5 shadow-[0_14px_36px_-8px_rgba(219,39,119,0.28)] backdrop-blur-xl dark:border-pink-900/40 dark:bg-[#24111C]/95 lg:hidden">
         {(
           [
-            { id: 'annual', label: 'Calendrier', icon: LayoutGrid },
+            { id: 'annual', label: 'Année', icon: LayoutGrid },
             { id: 'week', label: 'Semaine', icon: CalendarIcon },
-            { id: 'day', label: 'Quotidien', icon: Clock },
-            { id: 'month_eval', label: 'Mensuelle', icon: Check },
+            { id: 'day', label: 'Jour', icon: Clock },
+            { id: 'events', label: 'Évén.', icon: CalendarHeart },
+            { id: 'month_eval', label: 'Mois', icon: Check },
             { id: 'quarter_eval', label: 'Trim.', icon: Save },
           ] as const
         ).map((t) => {
@@ -2183,6 +2510,186 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Écran de verrouillage par code PIN */}
+      {isLocked && settings?.pin_enabled && settings.pin_salt && settings.pin_hash && (
+        <PinLockOverlay
+          pinSalt={settings.pin_salt}
+          pinHash={settings.pin_hash}
+          pinIterations={settings.pin_iterations || 150_000}
+          hasActiveAlarm={activeAlarms.length > 0 || activeEventAlarms.length > 0}
+          onStopAlarms={handleStopAlarms}
+          onUnlocked={() => setIsLocked(false)}
+        />
+      )}
+
+      {/* Modale Confidentialité & Code PIN */}
+      {showSecurityModal && settings && (
+        <SecurityModal
+          settings={settings}
+          onUpdateSettings={async (patch) => {
+            const updated = await updateAgendaSettings(patch);
+            settingsRef.current = updated;
+            setSettings(updated);
+          }}
+          onLockNow={() => setIsLocked(true)}
+          onClose={() => setShowSecurityModal(false)}
+          onStatus={(msg) => setStatusMsg(msg)}
+        />
+      )}
+
+      {/* Modale Export ZIP chiffré (mot de passe) */}
+      {showZipExportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+          <form onSubmit={handleConfirmZipExport} className="agenda-card w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-base font-extrabold text-[#3D1828] dark:text-pink-100">
+                Sauvegarde ZIP sécurisée
+              </h4>
+              <button
+                type="button"
+                onClick={() => setShowZipExportModal(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-pink-50 text-[#831843] dark:bg-pink-950/60 dark:text-pink-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-[#6E2346] dark:text-pink-200/85">
+              Protège ta sauvegarde (textes, images, vidéos, vocaux, événements et alarmes) par
+              chiffrement fort <strong>AES-256-GCM</strong> (PBKDF2-SHA256). Garde bien ce mot de
+              passe : sans lui, la sauvegarde est irrécupérable.
+            </p>
+            {!zipExportUnencrypted && (
+              <div className="space-y-2.5 text-xs">
+                <label className="block space-y-1">
+                  <span className="font-bold text-[#6E2346] dark:text-pink-200">
+                    Mot de passe de chiffrement
+                  </span>
+                  <input
+                    type="password"
+                    value={zipExportPassword}
+                    onChange={(e) => setZipExportPassword(e.target.value)}
+                    placeholder="Au moins 8 caractères recommandés"
+                    className="min-h-[42px] w-full rounded-xl border border-pink-200 bg-white px-3 text-sm font-semibold dark:border-pink-900 dark:bg-[#1B0D15]"
+                  />
+                  {(() => {
+                    const hint = getPasswordStrengthHint(zipExportPassword);
+                    const color =
+                      hint.score === 3
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : hint.score === 2
+                          ? 'text-indigo-700 dark:text-indigo-300'
+                          : 'text-amber-700 dark:text-amber-300';
+                    return <span className={`block text-[11px] font-bold ${color}`}>{hint.label}</span>;
+                  })()}
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-bold text-[#6E2346] dark:text-pink-200">
+                    Confirmer le mot de passe
+                  </span>
+                  <input
+                    type="password"
+                    value={zipExportPasswordConfirm}
+                    onChange={(e) => setZipExportPasswordConfirm(e.target.value)}
+                    placeholder="Répète le mot de passe"
+                    className="min-h-[42px] w-full rounded-xl border border-pink-200 bg-white px-3 text-sm font-semibold dark:border-pink-900 dark:bg-[#1B0D15]"
+                  />
+                </label>
+              </div>
+            )}
+            <label className="flex items-start gap-2 rounded-2xl bg-[#FFF8FB] p-3 text-[11px] text-[#6E2346] dark:bg-[#1B0D15] dark:text-pink-200">
+              <input
+                type="checkbox"
+                checked={zipExportUnencrypted}
+                onChange={(e) => setZipExportUnencrypted(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-pink-600"
+              />
+              <span>
+                Exporter sans mot de passe (déconseillé : toute personne ouvrant le fichier pourra
+                lire tes données).
+              </span>
+            </label>
+            {zipExportError && (
+              <p className="text-xs font-bold text-rose-700 dark:text-rose-300">{zipExportError}</p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowZipExportModal(false)}
+                className="agenda-soft-pill"
+              >
+                Annuler
+              </button>
+              <button type="submit" className="agenda-pill-btn">
+                {zipExportUnencrypted ? 'Exporter non chiffré' : 'Chiffrer et sauvegarder'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modale mot de passe pour restaurer un ZIP chiffré */}
+      {pendingEncryptedZipFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleDecryptAndPreviewZip}
+            className="agenda-card w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-base font-extrabold text-[#3D1828] dark:text-pink-100">
+                Sauvegarde chiffrée détectée
+              </h4>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingEncryptedZipFile(null);
+                  setZipDecryptPassword('');
+                  setZipDecryptError(null);
+                }}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-pink-50 text-[#831843] dark:bg-pink-950/60 dark:text-pink-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#6E2346] dark:text-pink-200/85 break-words">
+              Entre le mot de passe choisi lors de la création de{' '}
+              <strong>{pendingEncryptedZipFile.name}</strong>.
+            </p>
+            <input
+              type="password"
+              required
+              autoFocus
+              value={zipDecryptPassword}
+              onChange={(e) => setZipDecryptPassword(e.target.value)}
+              placeholder="Mot de passe de la sauvegarde"
+              className="min-h-[42px] w-full rounded-xl border border-pink-200 bg-white px-3 text-sm font-semibold dark:border-pink-900 dark:bg-[#1B0D15]"
+            />
+            {zipDecryptError && (
+              <p className="text-xs font-bold text-rose-700 dark:text-rose-300">{zipDecryptError}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingEncryptedZipFile(null);
+                  setZipDecryptPassword('');
+                  setZipDecryptError(null);
+                }}
+                className="agenda-soft-pill"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(zipBusyLabel)}
+                className="agenda-pill-btn disabled:opacity-60"
+              >
+                {zipBusyLabel || 'Déchiffrer et vérifier'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Modal Aperçu Import ZIP complet avant fusion */}
       {zipImportPreview && (
@@ -2232,6 +2739,11 @@ export default function App() {
                 <strong>{zipImportPreview.feature_entries_new}</strong> nouveau(x),{' '}
                 <strong>{zipImportPreview.feature_entries_updated}</strong> mis à jour (
                 {zipImportPreview.feature_entries_media_count} média(s))
+              </p>
+              <p>
+                Événements : <strong>{zipImportPreview.events_new}</strong> nouveau(x),{' '}
+                <strong>{zipImportPreview.events_updated}</strong> mis à jour (
+                {zipImportPreview.events_media_count} média(s))
               </p>
               <p className="mt-2 rounded-2xl border border-pink-200 bg-pink-50 px-3 py-2 text-[11px] font-semibold text-[#831843] dark:border-pink-800 dark:bg-pink-950/60 dark:text-pink-200">
                 📦 Fichiers médias inclus : <strong>{zipImportPreview.media_files_count}</strong> (
@@ -2383,10 +2895,28 @@ export default function App() {
             {archivesModal.pages.length === 0 &&
             archivesModal.reminders.length === 0 &&
             archivesModal.sounds.length === 0 &&
-            archivesModal.features.length === 0 ? (
+            archivesModal.features.length === 0 &&
+            archivesModal.events.length === 0 ? (
               <p className="text-xs text-[#8B6B79] dark:text-pink-200/75">Aucun élément archivé.</p>
             ) : (
               <div className="space-y-2 text-xs">
+                {archivesModal.events.map((ev) => (
+                  <div key={ev.id} className="agenda-subcard flex items-center justify-between gap-2 p-3">
+                    <span className="font-bold break-words">📅 {ev.title} ({ev.date})</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await restoreEvent(ev.id);
+                        setArchivesModal(null);
+                        setDataRefreshToken((t) => t + 1);
+                        setStatusMsg(`Événement « ${ev.title} » restauré.`);
+                      }}
+                      className="agenda-pill-btn min-h-[36px] px-3.5 py-1 text-[11px]"
+                    >
+                      Restaurer
+                    </button>
+                  </div>
+                ))}
                 {archivesModal.features.map((f) => (
                   <div key={f.id} className="agenda-subcard flex items-center justify-between gap-2 p-3">
                     <span className="font-bold break-words">✨ {f.name} ({f.style})</span>

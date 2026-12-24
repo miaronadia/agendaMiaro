@@ -35,6 +35,11 @@ export interface AgendaSettings {
   default_sound_id?: string;
   sound_volume?: number; // 0..1
   sound_repeat_max_sec?: SoundRepeatMaxSec;
+  pin_enabled?: boolean;
+  pin_salt?: string | null;
+  pin_hash?: string | null;
+  pin_iterations?: number | null;
+  pin_auto_lock_sec?: 0 | 60 | 300 | -1; // 0 = immédiat en arrière-plan, -1 = manuel uniquement
   updated_at: string;
 }
 
@@ -271,6 +276,47 @@ export interface AgendaImportPreview {
   sounds_bytes: number;
   sounds_size_warning: boolean;
   payload: AgendaBackupPayload;
+}
+
+export type AgendaEventType = 'note' | 'alert' | 'alarm';
+
+export interface AgendaEventImage {
+  id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  blob: Blob;
+}
+
+export interface AgendaEventTable {
+  id: string;
+  title: string;
+  columns: string[];
+  rows: string[][];
+}
+
+export interface AgendaEvent {
+  id: string;
+  title: string;
+  keywords: string[];
+  date: string; // YYYY-MM-DD
+  time: string; // HH:MM ou ''
+  description: string;
+  type: AgendaEventType;
+  sound_id?: string | null;
+  ringtone_volume?: number; // 0..1
+  voice_blob?: Blob | null;
+  voice_mime_type?: string;
+  voice_duration_sec?: number | null;
+  voice_volume?: number; // 0..1
+  images: AgendaEventImage[];
+  tables: AgendaEventTable[];
+  is_completed: number;
+  last_triggered_at: string | null;
+  is_archived: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AgendaCalendarCell {

@@ -3,6 +3,8 @@ import type {
   AgendaCustomFeature,
   AgendaCustomFeatureEntry,
   AgendaCustomSound,
+  AgendaEvent,
+  AgendaEventImage,
   AgendaPageRecord,
   AgendaPageVersion,
   AgendaReminder,
@@ -11,6 +13,11 @@ import type {
   AgendaWeeklyReview,
 } from '../types/agenda';
 import { getAgendaSettings, normalizePageData, nowIso, updateAgendaSettings } from './agendaStore';
+import {
+  decryptBackupBytes,
+  encryptBackupBytes,
+  isEncryptedBackupBytes,
+} from './cryptoService';
 import { getAgendaDB } from './db';
 import { DEFAULT_SOUND_ID, readBlobAsArrayBuffer } from './soundService';
 
@@ -63,6 +70,16 @@ export interface AgendaZipFeatureEntryMeta extends Omit<AgendaCustomFeatureEntry
   media_path?: string | null;
 }
 
+export interface AgendaZipEventImageMeta extends Omit<AgendaEventImage, 'blob'> {
+  media_path: string;
+}
+
+export interface AgendaZipEventMeta
+  extends Omit<AgendaEvent, 'images' | 'voice_blob'> {
+  images: AgendaZipEventImageMeta[];
+  voice_media_path?: string | null;
+}
+
 export interface AgendaZipManifest {
   format: typeof ZIP_BACKUP_FORMAT;
   format_version: number;
@@ -78,6 +95,7 @@ export interface AgendaZipManifest {
   stories: AgendaZipStoryMeta[];
   custom_features: AgendaCustomFeature[];
   custom_feature_entries: AgendaZipFeatureEntryMeta[];
+  events?: AgendaZipEventMeta[];
 }
 
 export interface AgendaZipImportPreview {
@@ -100,6 +118,9 @@ export interface AgendaZipImportPreview {
   feature_entries_new: number;
   feature_entries_updated: number;
   feature_entries_media_count: number;
+  events_new: number;
+  events_updated: number;
+  events_media_count: number;
   media_files_count: number;
   media_bytes: number;
   missing_media_count: number;
@@ -116,6 +137,7 @@ export interface AgendaZipImportResult {
   merged_stories: number;
   merged_features: number;
   merged_feature_entries: number;
+  merged_events: number;
   restored_media_files: number;
   missing_media_count: number;
   theme_restored: 'light' | 'dark' | null;
@@ -185,6 +207,7 @@ export interface ExportZipStats {
   blob: Blob;
   filename: string;
   exported_at: string;
+  encrypted: boolean;
   pages_count: number;
   versions_count: number;
   reminders_count: number;
@@ -193,13 +216,25 @@ export interface ExportZipStats {
   stories_count: number;
   features_count: number;
   feature_entries_count: number;
+  events_count: number;
   media_files_count: number;
   media_bytes: number;
   zip_bytes: number;
 }
 
+export async function isBackupBlobEncrypted(
+  input: Blob | ArrayBuffer | Uint8Array,
+): Promise<boolean> {
+  if (input instanceof Uint8Array) return isEncryptedBackupBytes(input);
+  if (input instanceof ArrayBuffer) return isEncryptedBackupBytes(new Uint8Array(input));
+  const slice = input.slice(0, 8);
+  const buf = await readBlobAsArrayBuffer(slice);
+  return isEncryptedBackupBytes(new Uint8Array(buf));
+}
+
 export async function exportFullZipBackup(
   onProgress?: (label: string) => void,
+  options?: { password?: string },
 ): Promise<ExportZipStats> {
   onProgress?.('Lecture des données locales...');
   const db = await getAgendaDB();
@@ -213,6 +248,7 @@ export async function exportFullZipBackup(
     storiesRaw,
     custom_features,
     featureEntriesRaw,
+    eventsRaw,
   ] = await Promise.all([
     getAgendaSettings(),
     db.getAll('pages'),
@@ -223,6 +259,7 @@ export async function exportFullZipBackup(
     db.getAll('stories'),
     db.getAll('custom_features'),
     db.getAll('custom_feature_entries'),
+    db.getAll('events'),
   ]);
 
   const zipEntries: Zippable = {};
@@ -292,6 +329,47 @@ export async function exportFullZipBackup(
     }
   }
 
+  const events: AgendaZipEventMeta[] = [];
+  for (let i = 0; i < eventsRaw.length; i++) {
+    const evt = eventsRaw[i];
+    onProgress?.(`Ajout des événements (${i + 1}/${eventsRaw.length})...`);
+    const safeEvtId = sanitizeZipSegment(evt.id);
+
+    const imgMetas: AgendaZipEventImageMeta[] = [];
+    for (const img of evt.images || []) {
+      if (!img.blob) continue;
+      const ext = inferExtension(img.file_name, img.mime_type || img.blob.type);
+      const mediaPath = `media/events/${safeEvtId}/img_${sanitizeZipSegment(img.id)}.${ext}`;
+      const bytes = new Uint8Array(await readBlobAsArrayBuffer(img.blob));
+      zipEntries[mediaPath] = [bytes, { level: 0 }];
+      mediaFilesCount += 1;
+      mediaBytes += bytes.byteLength;
+      const { blob: _imgBlob, ...imgMeta } = img;
+      imgMetas.push({
+        ...imgMeta,
+        size_bytes: bytes.byteLength,
+        media_path: mediaPath,
+      });
+    }
+
+    let voiceMediaPath: string | null = null;
+    if (evt.voice_blob) {
+      const ext = inferExtension(undefined, evt.voice_mime_type || evt.voice_blob.type || 'audio/mp4');
+      voiceMediaPath = `media/events/${safeEvtId}/voice.${ext}`;
+      const bytes = new Uint8Array(await readBlobAsArrayBuffer(evt.voice_blob));
+      zipEntries[voiceMediaPath] = [bytes, { level: 0 }];
+      mediaFilesCount += 1;
+      mediaBytes += bytes.byteLength;
+    }
+
+    const { images: _imgs, voice_blob: _vb, ...evtMeta } = evt;
+    events.push({
+      ...evtMeta,
+      images: imgMetas,
+      voice_media_path: voiceMediaPath,
+    });
+  }
+
   let savedTheme: 'light' | 'dark' | null = null;
   try {
     const t = typeof localStorage !== 'undefined' ? localStorage.getItem('agenda_mobile_theme') : null;
@@ -300,6 +378,16 @@ export async function exportFullZipBackup(
     // ignorer si localStorage indisponible
   }
 
+  // Ne jamais exporter le hash/sel du code PIN dans la sauvegarde
+  const {
+    pin_enabled: _pe,
+    pin_hash: _ph,
+    pin_salt: _ps,
+    pin_iterations: _pi,
+    pin_auto_lock_sec: _pa,
+    ...safeSettings
+  } = settings;
+
   const exportedAt = nowIso();
   const manifest: AgendaZipManifest = {
     format: ZIP_BACKUP_FORMAT,
@@ -307,7 +395,7 @@ export async function exportFullZipBackup(
     exported_at: exportedAt,
     app: 'agenda-miaro-mobile',
     theme: savedTheme,
-    settings,
+    settings: safeSettings,
     pages,
     versions,
     reminders,
@@ -316,21 +404,38 @@ export async function exportFullZipBackup(
     stories,
     custom_features,
     custom_feature_entries,
+    events,
   };
 
   zipEntries['manifest.json'] = [encodeUtf8(JSON.stringify(manifest)), { level: 6 }];
 
   onProgress?.('Compression de l’archive ZIP...');
-  const zipBytes = await zipAsync(zipEntries);
+  const rawZipBytes = await zipAsync(zipEntries);
+
+  const password = options?.password?.trim() || '';
+  let finalBytes = rawZipBytes;
+  let encrypted = false;
+  if (password) {
+    onProgress?.('Chiffrement fort AES-256-GCM en cours...');
+    finalBytes = await encryptBackupBytes(rawZipBytes, password);
+    encrypted = true;
+  }
+
   await updateAgendaSettings({ last_export_at: exportedAt });
 
   const datePart = exportedAt.slice(0, 10);
-  const blob = uint8ToBlob(zipBytes, 'application/zip');
+  const blob = uint8ToBlob(
+    finalBytes,
+    encrypted ? 'application/octet-stream' : 'application/zip',
+  );
 
   return {
     blob,
-    filename: `agenda_miaro_complet_${datePart}.zip`,
+    filename: encrypted
+      ? `agenda_miaro_chiffre_${datePart}.zip.enc`
+      : `agenda_miaro_complet_${datePart}.zip`,
     exported_at: exportedAt,
+    encrypted,
     pages_count: pages.length,
     versions_count: versions.length,
     reminders_count: reminders.length,
@@ -339,25 +444,31 @@ export async function exportFullZipBackup(
     stories_count: stories.length,
     features_count: custom_features.length,
     feature_entries_count: custom_feature_entries.length,
+    events_count: events.length,
     media_files_count: mediaFilesCount,
     media_bytes: mediaBytes,
-    zip_bytes: zipBytes.byteLength,
+    zip_bytes: finalBytes.byteLength,
   };
 }
 
 export async function previewFullZipBackupImport(
   input: Blob | ArrayBuffer | Uint8Array,
+  options?: { password?: string },
 ): Promise<AgendaZipImportPreview> {
-  const bytes =
+  const inputBytes =
     input instanceof Uint8Array
       ? input
       : input instanceof ArrayBuffer
         ? new Uint8Array(input)
         : new Uint8Array(await readBlobAsArrayBuffer(input));
 
-  if (bytes.byteLength === 0) {
+  if (inputBytes.byteLength === 0) {
     throw new Error('Le fichier ZIP est vide.');
   }
+
+  const bytes = isEncryptedBackupBytes(inputBytes)
+    ? await decryptBackupBytes(inputBytes, options?.password || '')
+    : inputBytes;
 
   let files: Unzipped;
   try {
@@ -397,6 +508,7 @@ export async function previewFullZipBackupImport(
     existingStories,
     existingFeatures,
     existingEntries,
+    existingEvents,
   ] = await Promise.all([
     db.getAll('pages'),
     db.getAll('versions'),
@@ -406,6 +518,7 @@ export async function previewFullZipBackupImport(
     db.getAll('stories'),
     db.getAll('custom_features'),
     db.getAll('custom_feature_entries'),
+    db.getAll('events'),
   ]);
 
   const pageMap = new Map(existingPages.map((p) => [p.id, p]));
@@ -416,6 +529,7 @@ export async function previewFullZipBackupImport(
   const storyMap = new Map(existingStories.map((st) => [st.id, st]));
   const featureMap = new Map(existingFeatures.map((f) => [f.id, f]));
   const entryMap = new Map(existingEntries.map((e) => [e.id, e]));
+  const eventMap = new Map(existingEvents.map((ev) => [ev.id, ev]));
 
   let pages_new = 0;
   let pages_updated = 0;
@@ -513,6 +627,36 @@ export async function previewFullZipBackupImport(
     else if ((entry.updated_at || '') > (cur.updated_at || '')) feature_entries_updated += 1;
   }
 
+  let events_new = 0;
+  let events_updated = 0;
+  let events_media_count = 0;
+  for (const evt of manifest.events || []) {
+    if (!evt?.id) continue;
+    for (const img of evt.images || []) {
+      const fileData = img.media_path ? files[img.media_path] : undefined;
+      if (fileData) {
+        media_files_count += 1;
+        media_bytes += fileData.byteLength;
+        events_media_count += 1;
+      } else if (img.media_path) {
+        missing_media_count += 1;
+      }
+    }
+    if (evt.voice_media_path) {
+      const fileData = files[evt.voice_media_path];
+      if (fileData) {
+        media_files_count += 1;
+        media_bytes += fileData.byteLength;
+        events_media_count += 1;
+      } else {
+        missing_media_count += 1;
+      }
+    }
+    const cur = eventMap.get(evt.id);
+    if (!cur) events_new += 1;
+    else if ((evt.updated_at || '') > (cur.updated_at || '')) events_updated += 1;
+  }
+
   const theme =
     manifest.theme === 'light' || manifest.theme === 'dark' ? manifest.theme : null;
 
@@ -536,6 +680,9 @@ export async function previewFullZipBackupImport(
     feature_entries_new,
     feature_entries_updated,
     feature_entries_media_count,
+    events_new,
+    events_updated,
+    events_media_count,
     media_files_count,
     media_bytes,
     missing_media_count,
@@ -559,6 +706,7 @@ export async function confirmFullZipBackupImport(
   let merged_stories = 0;
   let merged_features = 0;
   let merged_feature_entries = 0;
+  let merged_events = 0;
   let restored_media_files = 0;
   let missing_media_count = 0;
 
@@ -607,6 +755,7 @@ export async function confirmFullZipBackupImport(
       'stories',
       'custom_features',
       'custom_feature_entries',
+      'events',
     ],
     'readwrite',
   );
@@ -618,6 +767,7 @@ export async function confirmFullZipBackupImport(
   const storyStore = tx.objectStore('stories');
   const featStore = tx.objectStore('custom_features');
   const entryStore = tx.objectStore('custom_feature_entries');
+  const eventStore = tx.objectStore('events');
 
   for (const p of manifest.pages) {
     const cur = await pageStore.get(p.id);
@@ -799,6 +949,57 @@ export async function confirmFullZipBackupImport(
     merged_feature_entries += 1;
   }
 
+  for (const evt of manifest.events || []) {
+    if (!evt?.id) continue;
+    const cur = await eventStore.get(evt.id);
+    const shouldWrite = !cur || (evt.updated_at || '') > (cur.updated_at || '');
+    if (!shouldWrite) continue;
+
+    const restoredImages: AgendaEventImage[] = [];
+    for (const img of evt.images || []) {
+      const rawBytes = img.media_path ? files[img.media_path] : undefined;
+      if (rawBytes) {
+        const blob = uint8ToBlob(rawBytes, img.mime_type || 'image/jpeg');
+        restoredImages.push({
+          id: img.id,
+          file_name: img.file_name || 'image.jpg',
+          mime_type: img.mime_type || 'image/jpeg',
+          size_bytes: rawBytes.byteLength,
+          blob,
+        });
+        restored_media_files += 1;
+      } else if (img.media_path) {
+        missing_media_count += 1;
+      }
+    }
+
+    let voiceBlob: Blob | null = cur?.voice_blob ?? null;
+    if (evt.voice_media_path) {
+      const rawBytes = files[evt.voice_media_path];
+      if (rawBytes) {
+        voiceBlob = uint8ToBlob(rawBytes, evt.voice_mime_type || 'audio/mp4');
+        restored_media_files += 1;
+      } else {
+        missing_media_count += 1;
+      }
+    }
+
+    const { images: _imgs, voice_media_path: _vmp, ...evtMeta } = evt;
+    await eventStore.put({
+      ...evtMeta,
+      keywords: Array.isArray(evt.keywords) ? evt.keywords : [],
+      tables: Array.isArray(evt.tables) ? evt.tables : [],
+      images: restoredImages,
+      voice_blob: voiceBlob,
+      is_completed: evt.is_completed ? 1 : 0,
+      is_archived: evt.is_archived ? 1 : 0,
+      archived_at: evt.archived_at ?? null,
+      created_at: evt.created_at || cur?.created_at || ts,
+      updated_at: evt.updated_at || ts,
+    });
+    merged_events += 1;
+  }
+
   await tx.done;
 
   let theme_restored: 'light' | 'dark' | null = null;
@@ -822,6 +1023,7 @@ export async function confirmFullZipBackupImport(
     merged_stories,
     merged_features,
     merged_feature_entries,
+    merged_events,
     restored_media_files,
     missing_media_count,
     theme_restored,

@@ -218,6 +218,11 @@ export async function updateAgendaSettings(
       | 'default_sound_id'
       | 'sound_volume'
       | 'sound_repeat_max_sec'
+      | 'pin_enabled'
+      | 'pin_salt'
+      | 'pin_hash'
+      | 'pin_iterations'
+      | 'pin_auto_lock_sec'
     >
   >,
 ): Promise<AgendaSettings> {
