@@ -29,6 +29,7 @@ import { VoiceRecorderButton } from './VoiceRecorderButton';
 
 interface DayStoriesSectionProps {
   dateIso: string;
+  refreshToken?: number;
   onChanged?: () => void;
   onError?: (msg: string) => void;
   onStatus?: (msg: string) => void;
@@ -135,6 +136,7 @@ function kindLabel(kind: StoryMediaKind): string {
 
 export function DayStoriesSection({
   dateIso,
+  refreshToken = 0,
   onChanged,
   onError,
   onStatus,
@@ -195,7 +197,7 @@ export function DayStoriesSection({
     void loadStories(true);
     setEditingId(null);
     setConfirmDeleteId(null);
-  }, [loadStories]);
+  }, [loadStories, refreshToken]);
 
   const handleAddTextStory = async () => {
     const clean = newText.trim();

@@ -42,6 +42,7 @@ import { VoiceRecorderButton } from './VoiceRecorderButton';
 
 interface CustomFeaturesSectionProps {
   selectedDate: string;
+  refreshToken?: number;
   onRemindersChanged?: () => Promise<void> | void;
   onSearchRefresh?: () => void;
   onStatus?: (msg: string) => void;
@@ -144,6 +145,7 @@ function EntryBlobPreview({ entry }: { entry: AgendaCustomFeatureEntry }) {
 function CustomFeatureCard({
   feature,
   selectedDate,
+  refreshToken = 0,
   onFeatureChanged,
   onRemindersChanged,
   onSearchRefresh,
@@ -152,6 +154,7 @@ function CustomFeatureCard({
 }: {
   feature: AgendaCustomFeature;
   selectedDate: string;
+  refreshToken?: number;
   onFeatureChanged: () => void;
   onRemindersChanged?: () => Promise<void> | void;
   onSearchRefresh?: () => void;
@@ -180,7 +183,7 @@ function CustomFeatureCard({
 
   useEffect(() => {
     void loadEntries();
-  }, [loadEntries]);
+  }, [loadEntries, refreshToken]);
 
   const handleAddTextOrCheckOrReminder = async () => {
     const clean = draft.trim();
@@ -575,6 +578,7 @@ function CustomFeatureCard({
 
 export function CustomFeaturesSection({
   selectedDate,
+  refreshToken = 0,
   onRemindersChanged,
   onSearchRefresh,
   onStatus,
@@ -593,7 +597,7 @@ export function CustomFeaturesSection({
 
   useEffect(() => {
     void loadFeatures();
-  }, [loadFeatures]);
+  }, [loadFeatures, refreshToken]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -719,6 +723,7 @@ export function CustomFeaturesSection({
               key={feat.id}
               feature={feat}
               selectedDate={selectedDate}
+              refreshToken={refreshToken}
               onFeatureChanged={loadFeatures}
               onRemindersChanged={onRemindersChanged}
               onSearchRefresh={onSearchRefresh}

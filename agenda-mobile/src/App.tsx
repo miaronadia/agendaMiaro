@@ -75,6 +75,12 @@ import {
 import { requestPersistentStorage } from './services/db';
 import { generateRemindersIcs } from './services/icsExporter';
 import {
+  confirmFullZipBackupImport,
+  exportFullZipBackup,
+  previewFullZipBackupImport,
+  type AgendaZipImportPreview,
+} from './services/zipBackupService';
+import {
   formatBytesFr,
   getAudioPermissionStatus,
   resolveReminderSound,
@@ -323,7 +329,11 @@ export default function App() {
     features: AgendaCustomFeature[];
   } | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
   const [importPreview, setImportPreview] = useState<AgendaImportPreview | null>(null);
+  const [zipImportPreview, setZipImportPreview] = useState<AgendaZipImportPreview | null>(null);
+  const [zipBusyLabel, setZipBusyLabel] = useState<string | null>(null);
+  const [dataRefreshToken, setDataRefreshToken] = useState<number>(0);
 
   const autoSaveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const secondDay = useMemo(() => addDaysIso(selectedDay, 1), [selectedDay]);
@@ -654,6 +664,77 @@ export default function App() {
       }
     } else {
       setShowInstallHint((v) => !v);
+    }
+  };
+
+  const handleExportZip = async () => {
+    setErrorMsg(null);
+    setZipBusyLabel('Préparation ZIP...');
+    try {
+      const stats = await exportFullZipBackup((msg) => setZipBusyLabel(msg));
+      downloadBlob(stats.blob, stats.filename);
+      setWeeklyBackupDue(false);
+      setStatusMsg(
+        `Sauvegarde ZIP complète créée (${formatBytesFr(stats.zip_bytes)}) : ${stats.pages_count} page(s), ${stats.reminders_count} rappel(s), ${stats.stories_count} story(s), ${stats.features_count} fonctionnalité(s), ${stats.media_files_count} média(s) (${formatBytesFr(stats.media_bytes)}).`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur création sauvegarde ZIP.');
+    } finally {
+      setZipBusyLabel(null);
+    }
+  };
+
+  const handlePickZipImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setZipBusyLabel('Analyse du ZIP...');
+    try {
+      const prev = await previewFullZipBackupImport(file);
+      setZipImportPreview(prev);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur lecture archive ZIP.');
+    } finally {
+      setZipBusyLabel(null);
+    }
+  };
+
+  const handleConfirmZipImport = async () => {
+    if (!zipImportPreview) return;
+    setErrorMsg(null);
+    setZipBusyLabel('Restauration en cours...');
+    try {
+      const res = await confirmFullZipBackupImport(zipImportPreview);
+      setZipImportPreview(null);
+      if (res.theme_restored) {
+        setTheme(res.theme_restored);
+      }
+      const [sounds, updatedSettings] = await Promise.all([
+        listCustomSounds(),
+        getAgendaSettings(),
+      ]);
+      customSoundsRef.current = sounds;
+      settingsRef.current = updatedSettings;
+      setCustomSounds(sounds);
+      setSettings(updatedSettings);
+      setOwnerDraft(updatedSettings.owner_name || '');
+      setDataRefreshToken((t) => t + 1);
+      setSearchRefreshToken((t) => t + 1);
+      await Promise.all([
+        loadActiveSection(),
+        refreshReminders(),
+        listWeeklyReviews().then(setReviews),
+      ]);
+      setStatusMsg(
+        `Restauration ZIP réussie : ${res.merged_pages} page(s), ${res.merged_versions} version(s), ${res.merged_reminders} rappel(s), ${res.merged_stories} story(s), ${res.merged_features} fonctionnalité(s), ${res.merged_feature_entries} élément(s), ${res.restored_media_files} média(s) restauré(s)${
+          res.missing_media_count > 0 ? ` (${res.missing_media_count} média(s) manquant(s))` : ''
+        }.`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur restauration ZIP.');
+    } finally {
+      setZipBusyLabel(null);
     }
   };
 
@@ -1100,6 +1181,7 @@ export default function App() {
         {/* Stories multimédias (texte, images, vidéos, chansons/audio, vocaux micro) */}
         <DayStoriesSection
           dateIso={dayIso}
+          refreshToken={dataRefreshToken}
           onChanged={() => setSearchRefreshToken((t) => t + 1)}
           onError={(msg) => setErrorMsg(msg)}
           onStatus={(msg) => setStatusMsg(msg)}
@@ -1166,6 +1248,13 @@ export default function App() {
         type="file"
         accept="application/json,.json"
         onChange={handlePickJsonImport}
+        className="hidden"
+      />
+      <input
+        ref={zipInputRef}
+        type="file"
+        accept="application/zip,.zip"
+        onChange={handlePickZipImport}
         className="hidden"
       />
 
@@ -1243,6 +1332,29 @@ export default function App() {
                 className="inline-flex min-h-[38px] items-center gap-1 rounded-full bg-[#FFE4F0] px-3 py-1 font-bold text-[#831843] hover:bg-pink-200 dark:bg-pink-950/60 dark:text-pink-200"
               >
                 <FileDown className="h-3.5 w-3.5" /> PDF
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(zipBusyLabel)}
+                onClick={handleExportZip}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-full bg-gradient-to-r from-[#FF639B] to-[#DB2777] px-3 py-1 font-bold text-white shadow-sm hover:brightness-105 disabled:opacity-60"
+                title="Exporte TOUT : textes, images, vidéos, vocaux, documents, fonctionnalités et alarmes"
+              >
+                {zipBusyLabel ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                {zipBusyLabel || 'Sauvegarde ZIP'}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(zipBusyLabel)}
+                onClick={() => zipInputRef.current?.click()}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-full border border-pink-300 bg-[#FFE8F1] px-3 py-1 font-bold text-[#9D174D] hover:bg-pink-200/80 disabled:opacity-60 dark:border-pink-800 dark:bg-pink-950/60 dark:text-pink-200"
+                title="Restaure une sauvegarde ZIP complète sans doublons"
+              >
+                <Upload className="h-3.5 w-3.5" /> Restaurer ZIP
               </button>
               <button
                 type="button"
@@ -1364,15 +1476,16 @@ export default function App() {
         {weeklyBackupDue && (
           <div className="agenda-card flex flex-wrap items-center justify-between gap-2 bg-amber-50/95 px-4 py-3 text-xs text-amber-950 dark:bg-amber-950/60 dark:text-amber-100">
             <span>
-              💾 Rappel hebdomadaire : pense à faire un <strong>export JSON</strong> pour sauvegarder
-              tes données hors ligne en sécurité.
+              💾 Rappel hebdomadaire : pense à faire une <strong>sauvegarde ZIP complète</strong> pour
+              protéger tes textes, images, vidéos, vocaux et alarmes hors ligne.
             </span>
             <button
               type="button"
-              onClick={handleExportJson}
-              className="min-h-[40px] rounded-full bg-amber-600 px-4 py-1.5 font-bold text-white shadow-sm hover:bg-amber-700"
+              disabled={Boolean(zipBusyLabel)}
+              onClick={handleExportZip}
+              className="min-h-[40px] rounded-full bg-amber-600 px-4 py-1.5 font-bold text-white shadow-sm hover:bg-amber-700 disabled:opacity-60"
             >
-              Exporter maintenant
+              Sauvegarder en ZIP
             </button>
           </div>
         )}
@@ -1738,6 +1851,7 @@ export default function App() {
             {/* Mes propres fonctionnalités sans programmer */}
             <CustomFeaturesSection
               selectedDate={selectedDay}
+              refreshToken={dataRefreshToken}
               onRemindersChanged={refreshReminders}
               onSearchRefresh={() => setSearchRefreshToken((t) => t + 1)}
               onStatus={(msg) => setStatusMsg(msg)}
@@ -2069,6 +2183,88 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Modal Aperçu Import ZIP complet avant fusion */}
+      {zipImportPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+          <div className="agenda-card w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-base font-extrabold text-[#3D1828] dark:text-pink-100">
+                Aperçu avant restauration ZIP
+              </h4>
+              <button
+                type="button"
+                onClick={() => setZipImportPreview(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-pink-50 text-[#831843] dark:bg-pink-950/60 dark:text-pink-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5 text-xs text-[#4A192C] dark:text-pink-100">
+              {zipImportPreview.source_exported_at && (
+                <p className="text-[11px] text-[#8B6B79] dark:text-pink-200/75">
+                  Exporté le : <strong>{zipImportPreview.source_exported_at.replace('T', ' ').slice(0, 19)}</strong>
+                </p>
+              )}
+              <p>
+                Pages : <strong>{zipImportPreview.pages_new}</strong> nouvelle(s),{' '}
+                <strong>{zipImportPreview.pages_updated}</strong> mise(s) à jour,{' '}
+                <strong>{zipImportPreview.pages_skipped}</strong> inchangée(s)
+              </p>
+              <p>Versions d&apos;historique nouvelles : <strong>{zipImportPreview.versions_new}</strong></p>
+              <p>
+                Rappels : <strong>{zipImportPreview.reminders_new}</strong> nouveau(x),{' '}
+                <strong>{zipImportPreview.reminders_updated}</strong> mis à jour
+              </p>
+              <p>Évaluations hebdomadaires nouvelles : <strong>{zipImportPreview.reviews_new}</strong></p>
+              <p>Sons personnalisés nouveaux : <strong>{zipImportPreview.sounds_new}</strong></p>
+              <p>
+                Stories : <strong>{zipImportPreview.stories_new}</strong> nouvelle(s),{' '}
+                <strong>{zipImportPreview.stories_updated}</strong> mise(s) à jour (
+                {zipImportPreview.stories_media_count} média(s))
+              </p>
+              <p>
+                Fonctionnalités perso : <strong>{zipImportPreview.features_new}</strong> nouvelle(s),{' '}
+                <strong>{zipImportPreview.features_updated}</strong> mise(s) à jour
+              </p>
+              <p>
+                Éléments de fonctionnalités :{' '}
+                <strong>{zipImportPreview.feature_entries_new}</strong> nouveau(x),{' '}
+                <strong>{zipImportPreview.feature_entries_updated}</strong> mis à jour (
+                {zipImportPreview.feature_entries_media_count} média(s))
+              </p>
+              <p className="mt-2 rounded-2xl border border-pink-200 bg-pink-50 px-3 py-2 text-[11px] font-semibold text-[#831843] dark:border-pink-800 dark:bg-pink-950/60 dark:text-pink-200">
+                📦 Fichiers médias inclus : <strong>{zipImportPreview.media_files_count}</strong> (
+                {formatBytesFr(zipImportPreview.media_bytes)}) — images, vidéos, vocaux, sons et
+                documents.
+              </p>
+              {zipImportPreview.missing_media_count > 0 && (
+                <p className="rounded-2xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                  ⚠️ {zipImportPreview.missing_media_count} fichier(s) média référencé(s) sont
+                  absents de cette archive.
+                </p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setZipImportPreview(null)}
+                className="agenda-soft-pill"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(zipBusyLabel)}
+                onClick={handleConfirmZipImport}
+                className="agenda-pill-btn disabled:opacity-60"
+              >
+                {zipBusyLabel || 'Confirmer la restauration'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Aperçu Import JSON avant fusion */}
       {importPreview && (
